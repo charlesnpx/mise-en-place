@@ -104,26 +104,6 @@ func TestInstall_AllIncludesAgy(t *testing.T) {
 	}
 }
 
-func TestInstallAll_AgyTargetSkipsDelegated(t *testing.T) {
-	home := withFakeHome(t)
-	skillsRoot := filepath.Join(home, "skills")
-	writeTriTargetFixture(t, skillsRoot, "fixture", "---\nname: fixture\ndescription: agy\n---\n")
-	reg := &config.Registry{
-		Managed:   []string{"fixture"},
-		Delegated: map[string]config.DelegatedRepo{"remote": {Repo: "github.com/example/does-not-exist", Ref: "main"}},
-	}
-	var err error
-	stderr := captureStderr(t, func() {
-		err = All(reg, agyOpts(skillsRoot, "agy"))
-	})
-	if err != nil {
-		t.Fatalf("install --all --target agy: %v", err)
-	}
-	if !strings.Contains(stderr, "delegated remote: delegated installers do not provide an agy target") {
-		t.Fatalf("missing delegated skip warning: %q", stderr)
-	}
-}
-
 func TestValidateAgySkillFile(t *testing.T) {
 	cases := []struct {
 		name, content, dir, want string
@@ -212,56 +192,6 @@ func TestInstall_SecondTargetKeepsFirstTargetState(t *testing.T) {
 	}
 }
 
-func TestInstall_AgyTargetDoesNotUninstallRenamedDelegated(t *testing.T) {
-	withFakeHome(t)
-	s := state.Empty()
-	s.Skills["old-remote"] = state.Skill{Kind: "delegated", Repo: "github.com/example/does-not-exist"}
-	if err := state.Save(s); err != nil {
-		t.Fatal(err)
-	}
-	reg := &config.Registry{
-		Delegated: map[string]config.DelegatedRepo{"remote": {Repo: "github.com/example/does-not-exist", Ref: "main"}},
-		Renames:   map[string]string{"old-remote": "remote"},
-	}
-	err := One("remote", reg, agyOpts("", "agy"))
-	if err == nil || !strings.Contains(err.Error(), errDelegatedNoAgyTarget) {
-		t.Fatalf("err = %v, want agy delegated error", err)
-	}
-	captureStderr(t, func() {
-		if err := All(reg, agyOpts("", "agy")); err != nil {
-			t.Fatalf("install --all --target agy: %v", err)
-		}
-	})
-	after, err := state.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := after.Skills["old-remote"]; !ok {
-		t.Fatalf("renamed delegated skill was uninstalled under --target agy")
-	}
-}
-
-func TestSetup_AgyTargetSkipsDelegatedWithoutCheckout(t *testing.T) {
-	withFakeHome(t)
-	reg := &config.Registry{
-		Delegated: map[string]config.DelegatedRepo{"remote": {Repo: "github.com/example/does-not-exist", Ref: "main"}},
-	}
-	outcome := EvaluateSetup(reg, agyOpts("", "agy"), SetupOptions{})
-	for _, msg := range outcome.Errors {
-		t.Errorf("unexpected setup error: %s", msg)
-	}
-	outcome = EvaluateSetup(reg, agyOpts("", "agy"), SetupOptions{Skill: "remote"})
-	found := false
-	for _, msg := range outcome.Errors {
-		if strings.Contains(msg, errDelegatedNoAgyTarget) {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("explicit delegated setup under agy should error: %+v", outcome)
-	}
-}
-
 func TestValidateAgySkillFile_ClosingFenceAtEOF(t *testing.T) {
 	if err := ValidateAgySkillFile([]byte("---\nname: x\ndescription: y\n---"), "x"); err != nil {
 		t.Fatalf("closing --- at EOF: %v", err)
@@ -290,5 +220,102 @@ func TestVisibleInventory_MatchesAgyHyphenName(t *testing.T) {
 	}
 	if !got.Hosts[visibleHostAgy] || !got.Hosts[visibleHostCodex] {
 		t.Fatalf("hosts = %v", got.Hosts)
+	}
+}
+
+func TestInstallAll_AgyTargetSkipsDelegatedWithoutAgy(t *testing.T) {
+	home := withFakeHome(t)
+	skillsRoot := filepath.Join(home, "skills")
+	writeTriTargetFixture(t, skillsRoot, "fixture", "---\nname: fixture\ndescription: agy\n---\n")
+	repo := writeDelegatedRepo(t, home, "remote", "ok")
+	reg := &config.Registry{
+		Managed:   []string{"fixture"},
+		Delegated: map[string]config.DelegatedRepo{"remote": {Repo: repo, Ref: "main"}},
+	}
+	var err error
+	stderr := captureStderr(t, func() {
+		err = All(reg, agyOpts(skillsRoot, "agy"))
+	})
+	if err != nil {
+		t.Fatalf("install --all --target agy: %v", err)
+	}
+	if !strings.Contains(stderr, "delegated remote: "+errDelegatedNoAgyTarget) {
+		t.Fatalf("missing delegated skip warning: %q", stderr)
+	}
+	logBody, _ := os.ReadFile(filepath.Join(home, "installer.log"))
+	if got := string(logBody); got != "plan:all\n" {
+		t.Fatalf("installer calls = %q, want only the agy probe", got)
+	}
+}
+
+func TestInstall_DelegatedAgyTargetInstallsAndKeepsCodexRecord(t *testing.T) {
+	home := withFakeHome(t)
+	repo := writeDelegatedRepo(t, home, "remote", "agy")
+	reg := &config.Registry{Delegated: map[string]config.DelegatedRepo{"remote": {Repo: repo, Ref: "main"}}}
+
+	if err := One("remote", reg, Options{Target: "codex"}); err != nil {
+		t.Fatalf("install codex: %v", err)
+	}
+	if err := One("remote", reg, Options{Target: "agy"}); err != nil {
+		t.Fatalf("install agy: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(hostpaths.AgySkillsDir(), "remote", "SKILL.md")); err != nil {
+		t.Fatalf("agy skill missing: %v", err)
+	}
+	s, err := state.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := s.Skills["remote"].Targets
+	if _, ok := targets["codex"]; !ok {
+		t.Fatalf("codex record dropped: %+v", targets)
+	}
+	if _, ok := targets["agy"]; !ok {
+		t.Fatalf("agy record missing: %+v", targets)
+	}
+}
+
+func TestInstall_AgyTargetDoesNotUninstallRenamedDelegatedWithoutAgy(t *testing.T) {
+	home := withFakeHome(t)
+	repo := writeDelegatedRepo(t, home, "remote", "ok")
+	s := state.Empty()
+	s.Skills["old-remote"] = state.Skill{Kind: "delegated", Repo: repo}
+	if err := state.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	reg := &config.Registry{
+		Delegated: map[string]config.DelegatedRepo{"remote": {Repo: repo, Ref: "main"}},
+		Renames:   map[string]string{"old-remote": "remote"},
+	}
+	err := One("remote", reg, agyOpts("", "agy"))
+	if err == nil || !strings.Contains(err.Error(), errDelegatedNoAgyTarget) {
+		t.Fatalf("err = %v, want agy delegated error", err)
+	}
+	after, err := state.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := after.Skills["old-remote"]; !ok {
+		t.Fatalf("renamed delegated skill was uninstalled under --target agy")
+	}
+}
+
+func TestSetup_AgyTargetSkipsDelegatedWithoutAgy(t *testing.T) {
+	home := withFakeHome(t)
+	repo := writeDelegatedRepo(t, home, "remote", "ok")
+	reg := &config.Registry{Delegated: map[string]config.DelegatedRepo{"remote": {Repo: repo, Ref: "main"}}}
+	outcome := EvaluateSetup(reg, agyOpts("", "agy"), SetupOptions{})
+	for _, msg := range outcome.Errors {
+		t.Errorf("unexpected setup error: %s", msg)
+	}
+	outcome = EvaluateSetup(reg, agyOpts("", "agy"), SetupOptions{Skill: "remote"})
+	found := false
+	for _, msg := range outcome.Errors {
+		if strings.Contains(msg, errDelegatedNoAgyTarget) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("explicit delegated setup under agy should error: %+v", outcome)
 	}
 }

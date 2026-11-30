@@ -2,6 +2,7 @@ package install
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,7 +15,45 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const errDelegatedNoAgyTarget = "delegated installers do not provide an agy target yet"
+const errDelegatedNoAgyTarget = "delegated installer does not provide an agy target"
+
+// delegatedProvidesAgy reports whether the delegated repo's installer plans an
+// agy target. Installers that predate agy reject --target agy, so the probe
+// plans --target all, which every installer accepts.
+func delegatedProvidesAgy(name string, repo config.DelegatedRepo) (bool, error) {
+	checkout, err := prepareDelegatedRepo(name, repo)
+	if err != nil {
+		return false, err
+	}
+	installer, err := delegatedInstaller(checkout.Dir)
+	if err != nil {
+		return false, err
+	}
+	planned, err := runDelegatedInstaller(installer, name, "plan", "all", false, "")
+	if err != nil {
+		return false, err
+	}
+	_, ok := planned.Targets[config.AgyTarget]
+	return ok, nil
+}
+
+var errNoDelegatedAgy = errors.New(errDelegatedNoAgyTarget)
+
+// checkDelegatedAgy returns errNoDelegatedAgy when opts targets agy and the
+// delegated installer has no agy target. It returns nil for other targets.
+func checkDelegatedAgy(name string, repo config.DelegatedRepo, opts Options) error {
+	if opts.Target != config.AgyTarget {
+		return nil
+	}
+	ok, err := delegatedProvidesAgy(name, repo)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("delegated %s: %w", name, errNoDelegatedAgy)
+	}
+	return nil
+}
 
 // agyDiskName is the on-disk agy spelling of a registry skill name.
 func agyDiskName(name string) string {

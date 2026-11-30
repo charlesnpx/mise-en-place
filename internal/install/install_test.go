@@ -1312,6 +1312,15 @@ done
 	log="$HOME/installer.log"
 echo "$op:$target" >> "$log"
 file="$install_root/.codex/skills/` + name + `/SKILL.md"
+target_key=codex
+if [ "` + behavior + `" = "agy" ] && [ "$target" = "agy" ]; then
+  file="$install_root/.gemini/config/skills/` + name + `/SKILL.md"
+  target_key=agy
+fi
+extra=""
+if [ "` + behavior + `" = "agy" ] && [ "$op" = "plan" ] && [ "$target" = "all" ]; then
+  extra=',"agy":{"files":[{"path":"'"$install_root"'/.gemini/config/skills/` + name + `/SKILL.md"}]}'
+fi
 json_name="` + name + `"
 case "` + behavior + `" in
   bad-json)
@@ -1340,9 +1349,9 @@ if [ -f "$file" ]; then
   sha=$(shasum -a 256 "$file" | awk '{print $1}')
 fi
 if [ "$op" = "install" ]; then
-  printf '{"schema":1,"name":"%s","version":"0.2.0","operation":"%s","kind":"delegated","capabilities":["query"],"setup":[{"kind":"env","env":"DELEGATED_TOKEN","value_class":"secret","required_for":["query"]}],"targets":{"codex":{"files":[{"path":"%s","sha256":"%s"}]}},"warnings":[]}\n' "$json_name" "$op" "$file" "$sha"
+  printf '{"schema":1,"name":"%s","version":"0.2.0","operation":"%s","kind":"delegated","capabilities":["query"],"setup":[{"kind":"env","env":"DELEGATED_TOKEN","value_class":"secret","required_for":["query"]}],"targets":{"%s":{"files":[{"path":"%s","sha256":"%s"}]}},"warnings":[]}\n' "$json_name" "$op" "$target_key" "$file" "$sha"
 else
-  printf '{"schema":1,"name":"%s","version":"0.2.0","operation":"%s","kind":"delegated","capabilities":["query"],"setup":[{"kind":"env","env":"DELEGATED_TOKEN","value_class":"secret","required_for":["query"]}],"targets":{"codex":{"files":[{"path":"%s"}]}},"warnings":[]}\n' "$json_name" "$op" "$file"
+  printf '{"schema":1,"name":"%s","version":"0.2.0","operation":"%s","kind":"delegated","capabilities":["query"],"setup":[{"kind":"env","env":"DELEGATED_TOKEN","value_class":"secret","required_for":["query"]}],"targets":{"%s":{"files":[{"path":"%s"}]}%s},"warnings":[]}\n' "$json_name" "$op" "$target_key" "$file" "$extra"
 fi
 `
 	if err := os.WriteFile(filepath.Join(repo, "install-skill.sh"), []byte(script), 0o755); err != nil {

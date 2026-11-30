@@ -66,8 +66,8 @@ func One(name string, reg *config.Registry, opts Options) error {
 	}
 	warnExperimental(name, reg)
 	if kind == "delegated" {
-		if opts.Target == config.AgyTarget {
-			return fmt.Errorf("delegated %s: %s", name, errDelegatedNoAgyTarget)
+		if err := checkDelegatedAgy(name, reg.Delegated[name], opts); err != nil {
+			return err
 		}
 		if err := cleanupRenamedSkills(name, reg); err != nil {
 			return err
@@ -112,15 +112,27 @@ func All(reg *config.Registry, opts Options) error {
 			continue
 		}
 		warnExperimental(name, reg)
-		if opts.Target == config.AgyTarget {
-			fmt.Fprintf(os.Stderr, "warn: skip: delegated %s: %s\n", name, errDelegatedNoAgyTarget)
+		d := reg.Delegated[name]
+		if opts.Target == config.AgyTarget && shouldSkipBroadDelegated(d, false, opts) {
+			fmt.Fprintf(os.Stderr, "skip: delegated %s: %s\n", name, broadDelegatedSkipReason(d, false, true))
+			continue
+		}
+		if err := checkDelegatedAgy(name, d, opts); err != nil {
+			if errors.Is(err, errNoDelegatedAgy) {
+				fmt.Fprintf(os.Stderr, "warn: skip: %v\n", err)
+				continue
+			}
+			if opts.Strict || !d.IsOptional() {
+				errs = append(errs, fmt.Sprintf("%s: %v", name, err))
+				continue
+			}
+			fmt.Fprintf(os.Stderr, "skip: %s: %v\n", name, err)
 			continue
 		}
 		if err := cleanupRenamedSkills(name, reg); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", name, err))
 			continue
 		}
-		d := reg.Delegated[name]
 		if shouldSkipBroadDelegated(d, false, opts) {
 			fmt.Fprintf(os.Stderr, "skip: delegated %s: %s\n", name, broadDelegatedSkipReason(d, false, true))
 			continue
@@ -180,6 +192,9 @@ func Upgrade(name string, reg *config.Registry, opts Options) error {
 		return installExternalTool(name, reg.ExternalTools[name], opts)
 	}
 	if reg.Kind(name) == "delegated" {
+		if err := checkDelegatedAgy(name, reg.Delegated[name], opts); err != nil {
+			return err
+		}
 		return upgradeDelegated(name, reg.Delegated[name], opts)
 	}
 	if err := Uninstall(name); err != nil && !errors.Is(err, errNotInstalled) {
@@ -206,6 +221,10 @@ func UpgradeAll(reg *config.Registry, opts Options) error {
 			continue
 		}
 		if err := Upgrade(name, reg, opts); err != nil {
+			if errors.Is(err, errNoDelegatedAgy) {
+				fmt.Fprintf(os.Stderr, "warn: skip: %v\n", err)
+				continue
+			}
 			errs = append(errs, fmt.Sprintf("%s: %v", name, err))
 		}
 	}

@@ -155,6 +155,16 @@ func installDelegated(name string, repo config.DelegatedRepo, opts Options) erro
 			return err
 		}
 	}
+	if previous, ok := s.Skills[name]; ok && previous.Kind == "delegated" && target != "all" {
+		for prevTarget, record := range previous.Targets {
+			if _, replaced := files[prevTarget]; !replaced && prevTarget != target {
+				files[prevTarget] = record
+			}
+		}
+		if !delegatedPipxToolsRequested(target) {
+			tools = previous.Tools
+		}
+	}
 
 	s.Skills[name] = state.Skill{
 		Kind:          "delegated",

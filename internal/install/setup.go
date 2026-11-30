@@ -199,12 +199,6 @@ func setupRegistrations(reg *config.Registry, opts Options, setupOpts SetupOptio
 		if !setupIncludesSkill(name, installed, setupOpts) {
 			continue
 		}
-		if opts.Target == config.AgyTarget {
-			if setupOpts.Skill == name {
-				errors = append(errors, fmt.Sprintf("delegated %s: %s", name, errDelegatedNoAgyTarget))
-			}
-			continue
-		}
 		checkout, err := prepareDelegatedRepo(name, repo)
 		if err != nil {
 			msg := fmt.Sprintf("delegated %s: %v", name, err)
@@ -226,6 +220,19 @@ func setupRegistrations(reg *config.Registry, opts Options, setupOpts SetupOptio
 		if err != nil {
 			errors = append(errors, fmt.Sprintf("delegated %s: %v", name, err))
 			continue
+		}
+		if target == config.AgyTarget {
+			ok, err := delegatedProvidesAgy(name, repo)
+			if err != nil {
+				errors = append(errors, fmt.Sprintf("delegated %s: %v", name, err))
+				continue
+			}
+			if !ok {
+				if setupOpts.Skill == name {
+					errors = append(errors, fmt.Sprintf("delegated %s: %s", name, errDelegatedNoAgyTarget))
+				}
+				continue
+			}
 		}
 		planned, err := runDelegatedInstaller(installer, name, "plan", target, false, "")
 		if err != nil {
