@@ -194,15 +194,20 @@ func setupRegistrations(reg *config.Registry, opts Options, setupOpts SetupOptio
 		dnames = append(dnames, name)
 	}
 	sort.Strings(dnames)
+	var installedState *state.State
+	if opts.Target == config.AgyTarget && setupOpts.Skill == "" {
+		loaded, err := state.Load()
+		if err != nil {
+			return nil, nil, []string{err.Error()}
+		}
+		installedState = loaded
+	}
 	for _, name := range dnames {
 		repo := reg.Delegated[name]
 		if !setupIncludesSkill(name, installed, setupOpts) {
 			continue
 		}
-		if opts.Target == config.AgyTarget {
-			if setupOpts.Skill == name {
-				errors = append(errors, fmt.Sprintf("delegated %s: %s", name, errDelegatedNoAgyTarget))
-			}
+		if installedState != nil && shouldSkipBroadDelegated(repo, installedAs(installedState, reg, name), opts) {
 			continue
 		}
 		checkout, err := prepareDelegatedRepo(name, repo)
@@ -226,6 +231,19 @@ func setupRegistrations(reg *config.Registry, opts Options, setupOpts SetupOptio
 		if err != nil {
 			errors = append(errors, fmt.Sprintf("delegated %s: %v", name, err))
 			continue
+		}
+		if target == config.AgyTarget {
+			ok, err := delegatedProvidesAgy(name, installer)
+			if err != nil {
+				errors = append(errors, fmt.Sprintf("delegated %s: %v", name, err))
+				continue
+			}
+			if !ok {
+				if setupOpts.Skill == name {
+					errors = append(errors, fmt.Sprintf("delegated %s: %s", name, errDelegatedNoAgyTarget))
+				}
+				continue
+			}
 		}
 		planned, err := runDelegatedInstaller(installer, name, "plan", target, false, "")
 		if err != nil {

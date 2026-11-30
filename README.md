@@ -97,8 +97,9 @@ point at another registry/skills tree while testing local changes.
   name must be lowercase and hyphenated and match its directory. Colon names
   such as `pr:review` become `pr-review`. Manifest validation rejects other
   `agy` install paths, and `doctor` reports installed `agy` skills that break
-  these rules. Delegated skills do not provide an `agy` target yet, so
-  `install --all --target agy` skips them with a warning.
+  these rules. A delegated skill installs for `agy` only when its repo's
+  `install-skill.sh --plan --target all` reports an `agy` target. `install
+  --all --target agy` skips delegated repos without one and prints a warning.
 
 ## Private delegated skills
 

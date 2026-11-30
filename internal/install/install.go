@@ -66,11 +66,15 @@ func One(name string, reg *config.Registry, opts Options) error {
 	}
 	warnExperimental(name, reg)
 	if kind == "delegated" {
-		if opts.Target == config.AgyTarget {
-			return fmt.Errorf("delegated %s: %s", name, errDelegatedNoAgyTarget)
+		checkout, err := checkDelegatedAgy(name, reg.Delegated[name], opts)
+		if err != nil {
+			return err
 		}
 		if err := cleanupRenamedSkills(name, reg); err != nil {
 			return err
+		}
+		if checkout != nil {
+			return installDelegatedFrom(name, reg.Delegated[name], *checkout, opts)
 		}
 		return installDelegated(name, reg.Delegated[name], opts)
 	}
@@ -107,25 +111,53 @@ func All(reg *config.Registry, opts Options) error {
 		dnames = append(dnames, name)
 	}
 	sort.Strings(dnames)
+	var installedState *state.State
+	if opts.Target == config.AgyTarget {
+		loaded, err := state.Load()
+		if err != nil {
+			return err
+		}
+		installedState = loaded
+	}
 	for _, name := range dnames {
 		if shouldSkipExperimental(name, reg, opts) {
 			continue
 		}
 		warnExperimental(name, reg)
-		if opts.Target == config.AgyTarget {
-			fmt.Fprintf(os.Stderr, "warn: skip: delegated %s: %s\n", name, errDelegatedNoAgyTarget)
+		d := reg.Delegated[name]
+		if installedState != nil {
+			installed := installedAs(installedState, reg, name)
+			if shouldSkipBroadDelegated(d, installed, opts) {
+				fmt.Fprintf(os.Stderr, "skip: delegated %s: %s\n", name, broadDelegatedSkipReason(d, installed, true))
+				continue
+			}
+		}
+		checkout, err := checkDelegatedAgy(name, d, opts)
+		if err != nil {
+			if errors.Is(err, errNoDelegatedAgy) {
+				fmt.Fprintf(os.Stderr, "warn: skip: %v\n", err)
+				continue
+			}
+			if opts.Strict || !d.IsOptional() {
+				errs = append(errs, fmt.Sprintf("%s: %v", name, err))
+				continue
+			}
+			fmt.Fprintf(os.Stderr, "skip: %s: %v\n", name, err)
 			continue
 		}
 		if err := cleanupRenamedSkills(name, reg); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", name, err))
 			continue
 		}
-		d := reg.Delegated[name]
-		if shouldSkipBroadDelegated(d, false, opts) {
+		if installedState == nil && shouldSkipBroadDelegated(d, false, opts) {
 			fmt.Fprintf(os.Stderr, "skip: delegated %s: %s\n", name, broadDelegatedSkipReason(d, false, true))
 			continue
 		}
-		err := installDelegated(name, d, opts)
+		if checkout != nil {
+			err = installDelegatedFrom(name, d, *checkout, opts)
+		} else {
+			err = installDelegated(name, d, opts)
+		}
 		if err == nil {
 			continue
 		}

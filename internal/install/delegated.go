@@ -72,16 +72,27 @@ func broadDelegatedSkipReason(repo config.DelegatedRepo, installed bool, strictH
 }
 
 func installDelegated(name string, repo config.DelegatedRepo, opts Options) error {
+	checkout, err := prepareDelegatedCheckout(name, repo)
+	if err != nil {
+		return err
+	}
+	return installDelegatedFrom(name, repo, checkout, opts)
+}
+
+// prepareDelegatedCheckout prepares the repo and adds the private/team-only
+// access hint to checkout failures.
+func prepareDelegatedCheckout(name string, repo config.DelegatedRepo) (delegatedCheckout, error) {
+	checkout, err := prepareDelegatedRepo(name, repo)
+	if err != nil && repo.IsPrivate() {
+		return checkout, fmt.Errorf("%w; %s is marked private/team-only, check repository access or authentication", err, name)
+	}
+	return checkout, err
+}
+
+func installDelegatedFrom(name string, repo config.DelegatedRepo, checkout delegatedCheckout, opts Options) error {
 	target := opts.Target
 	if target == "" {
 		target = "all"
-	}
-	checkout, err := prepareDelegatedRepo(name, repo)
-	if err != nil {
-		if repo.IsPrivate() {
-			return fmt.Errorf("%w; %s is marked private/team-only, check repository access or authentication", err, name)
-		}
-		return err
 	}
 	if checkout.FallbackUsed {
 		fmt.Fprintf(os.Stderr, "warn: %s: no stable release tags found; using fallback ref %s\n", name, checkout.ResolvedRef)
@@ -153,6 +164,16 @@ func installDelegated(name string, repo config.DelegatedRepo, opts Options) erro
 		tools, err = installDelegatedPipxTools(name, repo.Tools, checkout)
 		if err != nil {
 			return err
+		}
+	}
+	if previous, ok := s.Skills[name]; ok && previous.Kind == "delegated" && target != "all" {
+		for prevTarget, record := range previous.Targets {
+			if _, replaced := files[prevTarget]; !replaced && prevTarget != target {
+				if record.Commit == "" {
+					record.Commit = previous.Commit
+				}
+				files[prevTarget] = record
+			}
 		}
 	}
 
@@ -236,7 +257,7 @@ func upgradeDelegated(name string, repo config.DelegatedRepo, opts Options) erro
 			current.ConfiguredRef == checkout.ConfiguredRef &&
 			current.Channel == checkout.Channel &&
 			current.FallbackRef == checkout.FallbackRef &&
-			delegatedPlannedTargetsCurrent(planned.Targets, current.Targets) &&
+			delegatedPlannedTargetsCurrent(planned.Targets, current.Targets, checkout.Commit) &&
 			delegatedPipxToolsCurrent(repo.Tools, current.Tools) {
 			printDelegatedNotices(name, planned.Notices)
 			fmt.Printf("%s already up to date (%s @ %s)\n", name, current.Version, current.Ref)
@@ -605,13 +626,16 @@ func canonicalDelegatedPath(path string) string {
 	return path
 }
 
-func delegatedPlannedTargetsCurrent(planned map[string]delegatedTargetResult, current map[string]state.TargetRecord) bool {
+func delegatedPlannedTargetsCurrent(planned map[string]delegatedTargetResult, current map[string]state.TargetRecord, commit string) bool {
 	for targetName, plannedTarget := range planned {
 		if len(plannedTarget.Files) == 0 {
 			continue
 		}
 		currentTarget, ok := current[targetName]
 		if !ok {
+			return false
+		}
+		if currentTarget.Commit != "" && currentTarget.Commit != commit {
 			return false
 		}
 		byPath := map[string]state.FileRecord{}
