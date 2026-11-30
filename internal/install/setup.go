@@ -199,6 +199,12 @@ func setupRegistrations(reg *config.Registry, opts Options, setupOpts SetupOptio
 		if !setupIncludesSkill(name, installed, setupOpts) {
 			continue
 		}
+		if opts.Target == config.AgyTarget {
+			if setupOpts.Skill == name {
+				errors = append(errors, fmt.Sprintf("delegated %s: %s", name, errDelegatedNoAgyTarget))
+			}
+			continue
+		}
 		checkout, err := prepareDelegatedRepo(name, repo)
 		if err != nil {
 			msg := fmt.Sprintf("delegated %s: %v", name, err)

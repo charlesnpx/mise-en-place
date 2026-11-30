@@ -178,3 +178,117 @@ func TestInventoryVisibleSkills_IncludesAgy(t *testing.T) {
 		t.Fatalf("agy skill missing from inventory: %+v", visible)
 	}
 }
+
+func TestInstall_SecondTargetKeepsFirstTargetState(t *testing.T) {
+	home := withFakeHome(t)
+	skillsRoot := filepath.Join(home, "skills")
+	writeTriTargetFixture(t, skillsRoot, "fixture", "---\nname: fixture\ndescription: agy\n---\n")
+	reg := &config.Registry{Managed: []string{"fixture"}}
+
+	if err := One("fixture", reg, agyOpts(skillsRoot, "codex")); err != nil {
+		t.Fatalf("install codex: %v", err)
+	}
+	if err := One("fixture", reg, agyOpts(skillsRoot, "agy")); err != nil {
+		t.Fatalf("install agy: %v", err)
+	}
+	s, err := state.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := s.Skills["fixture"].Targets
+	if _, ok := targets["codex"]; !ok {
+		t.Fatalf("codex target record dropped: %+v", targets)
+	}
+	if _, ok := targets["agy"]; !ok {
+		t.Fatalf("agy target record missing: %+v", targets)
+	}
+	if err := Uninstall("fixture"); err != nil {
+		t.Fatalf("uninstall: %v", err)
+	}
+	for _, dir := range []string{hostpaths.CodexSkillsDir(), hostpaths.AgySkillsDir()} {
+		if _, err := os.Stat(filepath.Join(dir, "fixture")); err == nil {
+			t.Errorf("uninstall left %s/fixture behind", dir)
+		}
+	}
+}
+
+func TestInstall_AgyTargetDoesNotUninstallRenamedDelegated(t *testing.T) {
+	withFakeHome(t)
+	s := state.Empty()
+	s.Skills["old-remote"] = state.Skill{Kind: "delegated", Repo: "github.com/example/does-not-exist"}
+	if err := state.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	reg := &config.Registry{
+		Delegated: map[string]config.DelegatedRepo{"remote": {Repo: "github.com/example/does-not-exist", Ref: "main"}},
+		Renames:   map[string]string{"old-remote": "remote"},
+	}
+	err := One("remote", reg, agyOpts("", "agy"))
+	if err == nil || !strings.Contains(err.Error(), errDelegatedNoAgyTarget) {
+		t.Fatalf("err = %v, want agy delegated error", err)
+	}
+	captureStderr(t, func() {
+		if err := All(reg, agyOpts("", "agy")); err != nil {
+			t.Fatalf("install --all --target agy: %v", err)
+		}
+	})
+	after, err := state.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := after.Skills["old-remote"]; !ok {
+		t.Fatalf("renamed delegated skill was uninstalled under --target agy")
+	}
+}
+
+func TestSetup_AgyTargetSkipsDelegatedWithoutCheckout(t *testing.T) {
+	withFakeHome(t)
+	reg := &config.Registry{
+		Delegated: map[string]config.DelegatedRepo{"remote": {Repo: "github.com/example/does-not-exist", Ref: "main"}},
+	}
+	outcome := EvaluateSetup(reg, agyOpts("", "agy"), SetupOptions{})
+	for _, msg := range outcome.Errors {
+		t.Errorf("unexpected setup error: %s", msg)
+	}
+	outcome = EvaluateSetup(reg, agyOpts("", "agy"), SetupOptions{Skill: "remote"})
+	found := false
+	for _, msg := range outcome.Errors {
+		if strings.Contains(msg, errDelegatedNoAgyTarget) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("explicit delegated setup under agy should error: %+v", outcome)
+	}
+}
+
+func TestValidateAgySkillFile_ClosingFenceAtEOF(t *testing.T) {
+	if err := ValidateAgySkillFile([]byte("---\nname: x\ndescription: y\n---"), "x"); err != nil {
+		t.Fatalf("closing --- at EOF: %v", err)
+	}
+}
+
+func TestAgyInstalledFindings_NestedSkillHasNoEntryPoint(t *testing.T) {
+	withFakeHome(t)
+	nested := filepath.Join(hostpaths.AgySkillsDir(), "group", "fixture", "SKILL.md")
+	sk := state.Skill{Targets: map[string]state.TargetRecord{
+		config.AgyTarget: {Files: []state.FileRecord{{Path: nested}}},
+	}}
+	findings := agyInstalledFindings(sk)
+	if len(findings) != 1 || !strings.Contains(findings[0], "cannot discover") {
+		t.Fatalf("findings = %v", findings)
+	}
+}
+
+func TestVisibleInventory_MatchesAgyHyphenName(t *testing.T) {
+	v := visibleSkillInventory{}
+	v.add("relay-steer", visibleHostAgy)
+	v.add("relay:steer", visibleHostCodex)
+	got := v.match([]string{"relay:steer"})
+	if len(got.Names) != 1 || got.Names[0] != "relay:steer" {
+		t.Fatalf("names = %v", got.Names)
+	}
+	if !got.Hosts[visibleHostAgy] || !got.Hosts[visibleHostCodex] {
+		t.Fatalf("hosts = %v", got.Hosts)
+	}
+}

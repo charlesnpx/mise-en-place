@@ -1,6 +1,6 @@
 ---
 name: rebase-up-explicit-approval
-description: Approval-gated variant of rebase-up. Walk a chain of stacked branches and rebase each onto its parent, creating backups and validating after each step. Use when the user invokes rebase-up:explicit-approval or wants confirmation before starting and after every branch.
+description: Approval-gated variant of rebase-up. Walk a chain of stacked branches and rebase each onto its parent, creating backups and validating after each step. Use when the user invokes rebase-up-explicit-approval or wants confirmation before starting and after every branch.
 ---
 
 **Arguments:** `[starting/base branch] branch-1 branch-2 branch-3 ... (ordered chain from root to tip)`. Wherever this skill says `$ARGUMENTS`, use the arguments the user supplied with the request.

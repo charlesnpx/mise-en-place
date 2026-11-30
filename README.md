@@ -37,7 +37,7 @@ If using `go install`, make sure `$(go env GOPATH)/bin` is on your `PATH`.
 ```sh
 mise-en-place install                             # install default skills and default external tools
 mise-en-place install --all                       # install default and experimental skills
-mise-en-place install humanizer                   # install one skill (both targets by default)
+mise-en-place install humanizer                   # install one skill (all targets by default)
 mise-en-place install markitdown                  # verify/install one external tool
 mise-en-place install humanizer --target claude   # install only the Claude payload
 mise-en-place install --all --target agy          # install every managed skill for Antigravity CLI
@@ -165,6 +165,7 @@ user-visible entry points:
 - `~/.codex/skills/<name>/SKILL.md`
 - `~/.claude/skills/<name>/SKILL.md`
 - `~/.claude/commands/<name>.md`
+- `~/.gemini/config/skills/<name>/SKILL.md` (agy, with `:` in names written as `-`)
 
 Hidden entries, including Codex's `.system` directory, are ignored. Unknown
 names that are not provided by the registry are also ignored.

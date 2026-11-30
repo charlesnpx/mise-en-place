@@ -6,34 +6,61 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/charlesnpx/mise-en-place/internal/config"
+	"github.com/charlesnpx/mise-en-place/internal/hostpaths"
 	"github.com/charlesnpx/mise-en-place/internal/state"
 	"gopkg.in/yaml.v3"
 )
 
+const errDelegatedNoAgyTarget = "delegated installers do not provide an agy target yet"
+
+// agyDiskName is the on-disk agy spelling of a registry skill name.
+func agyDiskName(name string) string {
+	return strings.ReplaceAll(name, ":", "-")
+}
+
 // agyInstalledFindings checks every installed agy SKILL.md for frontmatter
 // that Antigravity CLI accepts: only name and description, with a
-// lowercase-hyphen name that matches the skill directory.
+// lowercase-hyphen name that matches a skill directory directly under the
+// agy skills root.
 func agyInstalledFindings(sk state.Skill) []string {
 	target, ok := sk.Targets[config.AgyTarget]
 	if !ok {
 		return nil
 	}
+	root := filepath.Clean(hostpaths.AgySkillsDir())
 	var findings []string
 	for _, file := range target.Files {
 		if filepath.Base(file.Path) != "SKILL.md" {
+			continue
+		}
+		dir := filepath.Dir(file.Path)
+		if filepath.Dir(dir) != root {
 			continue
 		}
 		b, err := os.ReadFile(file.Path)
 		if err != nil {
 			continue
 		}
-		if err := ValidateAgySkillFile(b, filepath.Base(filepath.Dir(file.Path))); err != nil {
+		if err := ValidateAgySkillFile(b, filepath.Base(dir)); err != nil {
 			findings = append(findings, fmt.Sprintf("agy skill %s: %v", file.Path, err))
 		}
 	}
+	if !agyTargetHasEntryPoint(target, root) {
+		findings = append(findings, fmt.Sprintf("agy target has no SKILL.md at %s/<name>/SKILL.md, so agy cannot discover it", root))
+	}
 	return findings
+}
+
+func agyTargetHasEntryPoint(target state.TargetRecord, root string) bool {
+	for _, file := range target.Files {
+		if filepath.Base(file.Path) == "SKILL.md" && filepath.Dir(filepath.Dir(file.Path)) == root {
+			return true
+		}
+	}
+	return false
 }
 
 // ValidateAgySkillFile checks SKILL.md content against the agy skill rules.
@@ -72,6 +99,9 @@ func parseFrontmatter(content []byte) (map[string]any, error) {
 	}
 	rest := content[len("---\n"):]
 	end := bytes.Index(rest, []byte("\n---\n"))
+	if end < 0 && bytes.HasSuffix(rest, []byte("\n---")) {
+		end = len(rest) - len("\n---")
+	}
 	if end < 0 {
 		return nil, fmt.Errorf("unterminated YAML frontmatter")
 	}

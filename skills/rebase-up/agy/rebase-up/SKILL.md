@@ -12,7 +12,7 @@ Default to autonomous verified propagation:
 - Do not ask for approval to start when the base branch and complete ordered chain are known.
 - Do not ask for confirmation after each branch when the rebase and verification are clean.
 - Stop and ask only for missing or ambiguous inputs, dirty-state blockers, command failures, non-obvious or non-trivial conflicts, verification mismatches, possible commit loss, or any action that needs user judgment.
-- If the user explicitly asks for per-step approval, use `rebase-up:explicit-approval` instead.
+- If the user explicitly asks for per-step approval, use `rebase-up-explicit-approval` instead.
 
 The default base branch is `main`, unless the user specifies a different base.
 

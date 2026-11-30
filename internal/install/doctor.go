@@ -517,14 +517,22 @@ func (v visibleSkillInventory) addClaudeCommands(root string) error {
 func (v visibleSkillInventory) match(provided []string) delegatedVisibility {
 	match := delegatedVisibility{Hosts: map[string]bool{}}
 	for _, name := range provided {
-		hosts := v[name]
-		if len(hosts) == 0 {
+		found := false
+		for host := range v[name] {
+			if host == visibleHostAgy {
+				continue
+			}
+			match.Hosts[host] = true
+			found = true
+		}
+		if v[agyDiskName(name)][visibleHostAgy] {
+			match.Hosts[visibleHostAgy] = true
+			found = true
+		}
+		if !found {
 			continue
 		}
 		match.Names = append(match.Names, name)
-		for host := range hosts {
-			match.Hosts[host] = true
-		}
 	}
 	sort.Strings(match.Names)
 	return match

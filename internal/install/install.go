@@ -66,6 +66,9 @@ func One(name string, reg *config.Registry, opts Options) error {
 	}
 	warnExperimental(name, reg)
 	if kind == "delegated" {
+		if opts.Target == config.AgyTarget {
+			return fmt.Errorf("delegated %s: %s", name, errDelegatedNoAgyTarget)
+		}
 		if err := cleanupRenamedSkills(name, reg); err != nil {
 			return err
 		}
@@ -109,15 +112,15 @@ func All(reg *config.Registry, opts Options) error {
 			continue
 		}
 		warnExperimental(name, reg)
+		if opts.Target == config.AgyTarget {
+			fmt.Fprintf(os.Stderr, "warn: skip: delegated %s: %s\n", name, errDelegatedNoAgyTarget)
+			continue
+		}
 		if err := cleanupRenamedSkills(name, reg); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", name, err))
 			continue
 		}
 		d := reg.Delegated[name]
-		if opts.Target == config.AgyTarget {
-			fmt.Fprintf(os.Stderr, "warn: skip: delegated %s: delegated installers do not provide an agy target yet\n", name)
-			continue
-		}
 		if shouldSkipBroadDelegated(d, false, opts) {
 			fmt.Fprintf(os.Stderr, "skip: delegated %s: %s\n", name, broadDelegatedSkipReason(d, false, true))
 			continue
@@ -381,6 +384,13 @@ func installManaged(name string, opts Options) error {
 	files, err := recordFiles(applied)
 	if err != nil {
 		return err
+	}
+	if previous, ok := s.Skills[name]; ok {
+		for target, record := range previous.Targets {
+			if _, selected := requested[target]; !selected {
+				files[target] = record
+			}
+		}
 	}
 
 	s.Skills[name] = state.Skill{
