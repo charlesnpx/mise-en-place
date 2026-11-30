@@ -17,6 +17,7 @@ import (
 const (
 	visibleHostClaude = "claude"
 	visibleHostCodex  = "codex"
+	visibleHostAgy    = config.AgyTarget
 )
 
 type doctorCounts struct {
@@ -152,6 +153,10 @@ func Doctor(w io.Writer, reg *config.Registry, opts Options) error {
 			counts.issues++
 			fmt.Fprintf(w, "error: installed %s: %v\n", name, err)
 		}
+		for _, finding := range agyInstalledFindings(sk) {
+			counts.issues++
+			fmt.Fprintf(w, "error: installed %s: %s\n", name, finding)
+		}
 	}
 
 	setupOutcome := evaluateDoctorSetup(setupRegistrations)
@@ -260,7 +265,7 @@ func validateDelegatedDoctorDestinations(s *state.State, name string, contract *
 func delegatedResourceFindings(name string, contract *delegatedDoctorContract, visibility delegatedVisibility) []string {
 	var findings []string
 	repair := fmt.Sprintf("repair with: mise-en-place install %s", name)
-	for _, host := range []string{visibleHostClaude, visibleHostCodex} {
+	for _, host := range []string{visibleHostClaude, visibleHostCodex, visibleHostAgy} {
 		if !visibility.Hosts[host] || !doctorTargetIncludesHost(contract.Target, host) {
 			continue
 		}
@@ -428,6 +433,7 @@ func inventoryVisibleSkills() (visibleSkillInventory, error) {
 	}{
 		{root: hostpaths.CodexSkillsDir(), host: visibleHostCodex},
 		{root: hostpaths.ClaudeSkillsDir(), host: visibleHostClaude},
+		{root: hostpaths.AgySkillsDir(), host: visibleHostAgy},
 	} {
 		if err := visible.addSkillDirectories(source.root, source.host); err != nil {
 			return nil, err

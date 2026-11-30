@@ -6,9 +6,21 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 
+	"github.com/charlesnpx/mise-en-place/internal/hostpaths"
 	"gopkg.in/yaml.v3"
 )
+
+// AgyTarget is the target name for Antigravity CLI (agy) payloads.
+const AgyTarget = "agy"
+
+// AgySkillsRoot is the unexpanded global skills root read by agy.
+const AgySkillsRoot = hostpaths.AgySkillsDirSpec
+
+// AgySkillNamePattern is the lowercase-hyphen name rule agy applies to skills.
+var AgySkillNamePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // TargetType is the install shape for a single host.
 //
@@ -138,8 +150,31 @@ func (m *SkillManifest) Validate() error {
 		if t.InstallTo == "" {
 			return fmt.Errorf("skill.yaml: target %s missing install_to", name)
 		}
+		if name == AgyTarget {
+			if err := validateAgyInstallTo(t); err != nil {
+				return fmt.Errorf("skill.yaml: target %s: %w", name, err)
+			}
+		}
 	}
 	return ValidateSetupRequirements(m.Setup, m.Capabilities, "skill.yaml")
+}
+
+func validateAgyInstallTo(t *Target) error {
+	if t.Type != TargetSkillDir {
+		return fmt.Errorf("type must be %s", TargetSkillDir)
+	}
+	dest := strings.TrimSuffix(filepath.ToSlash(t.InstallTo), "/")
+	if dest == AgySkillsRoot {
+		return nil
+	}
+	if !strings.HasPrefix(dest, AgySkillsRoot+"/") {
+		return fmt.Errorf("install_to %q must be under %s", t.InstallTo, AgySkillsRoot)
+	}
+	rest := strings.TrimPrefix(dest, AgySkillsRoot+"/")
+	if strings.Contains(rest, "/") || !AgySkillNamePattern.MatchString(rest) {
+		return fmt.Errorf("install_to %q must end in one lowercase-hyphen skill directory", t.InstallTo)
+	}
+	return nil
 }
 
 // ValidateSetupRequirements checks setup declarations shared by managed

@@ -31,7 +31,7 @@ import (
 
 // Options carries CLI-level switches into the pipeline.
 type Options struct {
-	Target           string // "claude" | "codex" | "all"
+	Target           string // "claude" | "codex" | "agy" | "tools" | "all"
 	Backup           bool
 	RunningInstaller string // current CLI version, for min_installer check
 	ManifestSchema   int    // schema version this build understands
@@ -114,6 +114,10 @@ func All(reg *config.Registry, opts Options) error {
 			continue
 		}
 		d := reg.Delegated[name]
+		if opts.Target == config.AgyTarget {
+			fmt.Fprintf(os.Stderr, "warn: skip: delegated %s: delegated installers do not provide an agy target yet\n", name)
+			continue
+		}
 		if shouldSkipBroadDelegated(d, false, opts) {
 			fmt.Fprintf(os.Stderr, "skip: delegated %s: %s\n", name, broadDelegatedSkipReason(d, false, true))
 			continue
@@ -294,6 +298,7 @@ func pruneEmptyParents(filePath string) {
 		hostpaths.ClaudeCommandsDir(),
 		hostpaths.ClaudeSkillsDir(),
 		hostpaths.CodexSkillsDir(),
+		hostpaths.AgySkillsDir(),
 	}
 	dir := filepath.Dir(filePath)
 	for {

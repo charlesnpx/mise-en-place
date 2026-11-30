@@ -1,5 +1,5 @@
 // Package hostpaths resolves the install destinations on disk for Claude
-// Code and Codex CLI. Tilde-expansion happens here.
+// Code, Codex CLI, and Antigravity CLI (agy). Tilde-expansion happens here.
 package hostpaths
 
 import (
@@ -43,6 +43,14 @@ func ClaudeSkillsDir() string {
 // CodexSkillsDir returns ~/.codex/skills.
 func CodexSkillsDir() string {
 	return Expand("~/.codex/skills")
+}
+
+// AgySkillsDirSpec is the unexpanded Antigravity CLI global skills root.
+const AgySkillsDirSpec = "~/.gemini/config/skills"
+
+// AgySkillsDir returns ~/.gemini/config/skills.
+func AgySkillsDir() string {
+	return Expand(AgySkillsDirSpec)
 }
 
 // HelpersDir returns ~/.local/share/mise-en-place/skills/<skill>/helpers.

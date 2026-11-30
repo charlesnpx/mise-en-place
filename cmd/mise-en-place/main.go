@@ -1,4 +1,4 @@
-// Command mise-en-place manages Claude Code and Codex CLI skills.
+// Command mise-en-place manages Claude Code, Codex CLI, and Antigravity CLI skills.
 package main
 
 import (
@@ -37,7 +37,7 @@ func main() {
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "mise-en-place",
-		Short:         "Skill manager for Claude Code and Codex CLI",
+		Short:         "Skill manager for Claude Code, Codex CLI, and Antigravity CLI",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -125,7 +125,7 @@ func newInstallCmd() *cobra.Command {
 			return install.One(args[0], source.Registry, opts)
 		},
 	}
-	cmd.Flags().StringVar(&target, "target", "all", "claude | codex | tools | all")
+	cmd.Flags().StringVar(&target, "target", "all", "claude | codex | agy | tools | all")
 	cmd.Flags().BoolVar(&all, "all", false, "install every skill in the registry, including experimental skills")
 	cmd.Flags().BoolVar(&backup, "backup", false, "back up divergent existing files to <filename>.backup and overwrite")
 	cmd.Flags().BoolVar(&strict, "strict", false, "fail install --all if optional/private delegated skills cannot be installed")
@@ -240,7 +240,7 @@ func newSetupCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&target, "target", "all", "claude | codex | tools | all")
+	cmd.Flags().StringVar(&target, "target", "all", "claude | codex | agy | tools | all")
 	cmd.Flags().StringVar(&capability, "capability", "", "read | query | write | deploy")
 	cmd.Flags().BoolVar(&check, "check", false, "print terse status and use setup exit codes")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "print machine-readable setup status")
@@ -281,7 +281,7 @@ func newHealthCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&target, "target", "all", "claude | codex | tools | all")
+	cmd.Flags().StringVar(&target, "target", "all", "claude | codex | agy | tools | all")
 	cmd.Flags().StringVar(&capability, "capability", "", "read | query | write | deploy")
 	cmd.Flags().BoolVar(&check, "check", false, "print terse status and use setup exit codes")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "print machine-readable setup status")
