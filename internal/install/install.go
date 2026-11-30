@@ -31,7 +31,7 @@ import (
 
 // Options carries CLI-level switches into the pipeline.
 type Options struct {
-	Target           string // "claude" | "codex" | "all"
+	Target           string // "claude" | "codex" | "agy" | "tools" | "all"
 	Backup           bool
 	RunningInstaller string // current CLI version, for min_installer check
 	ManifestSchema   int    // schema version this build understands
@@ -66,6 +66,9 @@ func One(name string, reg *config.Registry, opts Options) error {
 	}
 	warnExperimental(name, reg)
 	if kind == "delegated" {
+		if opts.Target == config.AgyTarget {
+			return fmt.Errorf("delegated %s: %s", name, errDelegatedNoAgyTarget)
+		}
 		if err := cleanupRenamedSkills(name, reg); err != nil {
 			return err
 		}
@@ -109,6 +112,10 @@ func All(reg *config.Registry, opts Options) error {
 			continue
 		}
 		warnExperimental(name, reg)
+		if opts.Target == config.AgyTarget {
+			fmt.Fprintf(os.Stderr, "warn: skip: delegated %s: %s\n", name, errDelegatedNoAgyTarget)
+			continue
+		}
 		if err := cleanupRenamedSkills(name, reg); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", name, err))
 			continue
@@ -294,6 +301,7 @@ func pruneEmptyParents(filePath string) {
 		hostpaths.ClaudeCommandsDir(),
 		hostpaths.ClaudeSkillsDir(),
 		hostpaths.CodexSkillsDir(),
+		hostpaths.AgySkillsDir(),
 	}
 	dir := filepath.Dir(filePath)
 	for {
@@ -376,6 +384,13 @@ func installManaged(name string, opts Options) error {
 	files, err := recordFiles(applied)
 	if err != nil {
 		return err
+	}
+	if previous, ok := s.Skills[name]; ok {
+		for target, record := range previous.Targets {
+			if _, selected := requested[target]; !selected {
+				files[target] = record
+			}
+		}
 	}
 
 	s.Skills[name] = state.Skill{

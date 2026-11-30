@@ -12,7 +12,7 @@ import (
 )
 
 func delegatedPipxToolsRequested(target string) bool {
-	return target == "" || target == "all" || target == "claude" || target == "codex" || target == "tools"
+	return target == "" || target == "all" || target == "claude" || target == "codex" || target == "agy" || target == "tools"
 }
 
 func installDelegatedPipxTools(name string, specs []config.DelegatedToolSpec, checkout delegatedCheckout) ([]state.DelegatedTool, error) {

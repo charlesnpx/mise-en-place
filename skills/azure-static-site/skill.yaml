@@ -1,7 +1,7 @@
 name: azure-static-site
-version: 0.2.0
+version: 0.3.0
 manifest_schema: 1
-min_installer: "0.1.0"
+min_installer: "0.5.0"
 capabilities:
   - deploy
 targets:
@@ -13,6 +13,10 @@ targets:
     type: skill_dir
     payload: codex
     install_to: ~/.codex/skills/azure-static-site
+  agy:
+    type: skill_dir
+    payload: agy
+    install_to: ~/.gemini/config/skills/azure-static-site
 setup:
   - kind: executable
     executable: az

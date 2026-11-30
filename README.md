@@ -1,7 +1,8 @@
 # mise-en-place
 
-A skill manager for Claude Code and Codex CLI. Installs, upgrades, and keeps in
-sync the dual-target skills authored across both hosts.
+A skill manager for Claude Code, Codex CLI, and Antigravity CLI (`agy`).
+Installs, upgrades, and keeps in sync the skills authored across all three
+hosts.
 
 ## Install
 
@@ -36,9 +37,10 @@ If using `go install`, make sure `$(go env GOPATH)/bin` is on your `PATH`.
 ```sh
 mise-en-place install                             # install default skills and default external tools
 mise-en-place install --all                       # install default and experimental skills
-mise-en-place install humanizer                   # install one skill (both targets by default)
+mise-en-place install humanizer                   # install one skill (all targets by default)
 mise-en-place install markitdown                  # verify/install one external tool
 mise-en-place install humanizer --target claude   # install only the Claude payload
+mise-en-place install --all --target agy          # install every managed skill for Antigravity CLI
 mise-en-place list
 mise-en-place install --all --strict              # fail if any optional dependency cannot be installed
 mise-en-place upgrade --all
@@ -84,11 +86,19 @@ point at another registry/skills tree while testing local changes.
   and prints remediation without mutating shell profiles or secrets. `health`
   checks installed skills only, and `doctor` warns when installed or visible
   delegated skills are not set up.
-- **Dual targets:** every managed skill can declare a `claude` payload and a
-  `codex` payload. `mise-en-place port <skill> --from <host> --to <host>`
-  drafts a translation between the two using the agent CLI; the human
-  reviews before committing. `mise-en-place doctor` flags drift between the
-  two payloads using payload tree hashes recorded in `.alignment`.
+- **Targets:** every managed skill can declare a `claude`, `codex`, and `agy`
+  payload. `--target all` installs every declared target. The planned
+  `port` and `.alignment` drift tooling (`mise-en-place port <skill> --from
+  <host> --to <host>`) is not implemented yet and only covers `claude` and
+  `codex`; keep the `agy` payload in sync by hand.
+- **Antigravity (`agy`) target:** payloads install to
+  `~/.gemini/config/skills/<name>/`, the global skills root that `agy` reads.
+  `agy` skill frontmatter may contain only `name` and `description`, and the
+  name must be lowercase and hyphenated and match its directory. Colon names
+  such as `pr:review` become `pr-review`. Manifest validation rejects other
+  `agy` install paths, and `doctor` reports installed `agy` skills that break
+  these rules. Delegated skills do not provide an `agy` target yet, so
+  `install --all --target agy` skips them with a warning.
 
 ## Private delegated skills
 
@@ -155,6 +165,7 @@ user-visible entry points:
 - `~/.codex/skills/<name>/SKILL.md`
 - `~/.claude/skills/<name>/SKILL.md`
 - `~/.claude/commands/<name>.md`
+- `~/.gemini/config/skills/<name>/SKILL.md` (agy, with `:` in names written as `-`)
 
 Hidden entries, including Codex's `.system` directory, are ignored. Unknown
 names that are not provided by the registry are also ignored.
