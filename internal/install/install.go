@@ -66,11 +66,15 @@ func One(name string, reg *config.Registry, opts Options) error {
 	}
 	warnExperimental(name, reg)
 	if kind == "delegated" {
-		if err := checkDelegatedAgy(name, reg.Delegated[name], opts); err != nil {
+		checkout, err := checkDelegatedAgy(name, reg.Delegated[name], opts)
+		if err != nil {
 			return err
 		}
 		if err := cleanupRenamedSkills(name, reg); err != nil {
 			return err
+		}
+		if checkout != nil {
+			return installDelegatedFrom(name, reg.Delegated[name], *checkout, opts)
 		}
 		return installDelegated(name, reg.Delegated[name], opts)
 	}
@@ -107,17 +111,29 @@ func All(reg *config.Registry, opts Options) error {
 		dnames = append(dnames, name)
 	}
 	sort.Strings(dnames)
+	var installedState *state.State
+	if opts.Target == config.AgyTarget {
+		loaded, err := state.Load()
+		if err != nil {
+			return err
+		}
+		installedState = loaded
+	}
 	for _, name := range dnames {
 		if shouldSkipExperimental(name, reg, opts) {
 			continue
 		}
 		warnExperimental(name, reg)
 		d := reg.Delegated[name]
-		if opts.Target == config.AgyTarget && shouldSkipBroadDelegated(d, false, opts) {
-			fmt.Fprintf(os.Stderr, "skip: delegated %s: %s\n", name, broadDelegatedSkipReason(d, false, true))
-			continue
+		if installedState != nil {
+			installed := installedAs(installedState, reg, name)
+			if shouldSkipBroadDelegated(d, installed, opts) {
+				fmt.Fprintf(os.Stderr, "skip: delegated %s: %s\n", name, broadDelegatedSkipReason(d, installed, true))
+				continue
+			}
 		}
-		if err := checkDelegatedAgy(name, d, opts); err != nil {
+		checkout, err := checkDelegatedAgy(name, d, opts)
+		if err != nil {
 			if errors.Is(err, errNoDelegatedAgy) {
 				fmt.Fprintf(os.Stderr, "warn: skip: %v\n", err)
 				continue
@@ -133,11 +149,15 @@ func All(reg *config.Registry, opts Options) error {
 			errs = append(errs, fmt.Sprintf("%s: %v", name, err))
 			continue
 		}
-		if shouldSkipBroadDelegated(d, false, opts) {
+		if installedState == nil && shouldSkipBroadDelegated(d, false, opts) {
 			fmt.Fprintf(os.Stderr, "skip: delegated %s: %s\n", name, broadDelegatedSkipReason(d, false, true))
 			continue
 		}
-		err := installDelegated(name, d, opts)
+		if checkout != nil {
+			err = installDelegatedFrom(name, d, *checkout, opts)
+		} else {
+			err = installDelegated(name, d, opts)
+		}
 		if err == nil {
 			continue
 		}
@@ -192,9 +212,6 @@ func Upgrade(name string, reg *config.Registry, opts Options) error {
 		return installExternalTool(name, reg.ExternalTools[name], opts)
 	}
 	if reg.Kind(name) == "delegated" {
-		if err := checkDelegatedAgy(name, reg.Delegated[name], opts); err != nil {
-			return err
-		}
 		return upgradeDelegated(name, reg.Delegated[name], opts)
 	}
 	if err := Uninstall(name); err != nil && !errors.Is(err, errNotInstalled) {
@@ -221,10 +238,6 @@ func UpgradeAll(reg *config.Registry, opts Options) error {
 			continue
 		}
 		if err := Upgrade(name, reg, opts); err != nil {
-			if errors.Is(err, errNoDelegatedAgy) {
-				fmt.Fprintf(os.Stderr, "warn: skip: %v\n", err)
-				continue
-			}
 			errs = append(errs, fmt.Sprintf("%s: %v", name, err))
 		}
 	}

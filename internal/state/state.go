@@ -49,6 +49,9 @@ type Skill struct {
 // TargetRecord is the per-host installed file list.
 type TargetRecord struct {
 	Files []FileRecord `json:"files"`
+	// Commit is the delegated source commit this target was installed from
+	// when it differs from the skill's commit after a partial install.
+	Commit string `json:"commit,omitempty"`
 }
 
 // FileRecord is one file owned by a managed skill.

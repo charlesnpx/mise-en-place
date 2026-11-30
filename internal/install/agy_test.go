@@ -275,6 +275,46 @@ func TestInstall_DelegatedAgyTargetInstallsAndKeepsCodexRecord(t *testing.T) {
 	}
 }
 
+func TestUpgrade_DelegatedTargetFromOlderCommitIsNotUpToDate(t *testing.T) {
+	home := withFakeHome(t)
+	repo := writeDelegatedRepo(t, home, "remote", "agy")
+	reg := &config.Registry{Delegated: map[string]config.DelegatedRepo{"remote": {Repo: repo, Ref: "main"}}}
+	if err := One("remote", reg, Options{Target: "codex"}); err != nil {
+		t.Fatalf("install codex: %v", err)
+	}
+	run(t, repo, "git", "commit", "--allow-empty", "-m", "advance")
+	if err := One("remote", reg, Options{Target: "agy"}); err != nil {
+		t.Fatalf("install agy: %v", err)
+	}
+	var err error
+	stdout := captureStdout(t, func() {
+		err = Upgrade("remote", reg, Options{Target: "all"})
+	})
+	if err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	if strings.Contains(stdout, "already up to date") {
+		t.Fatalf("upgrade treated codex target from older commit as current: %q", stdout)
+	}
+}
+
+func TestInstallAll_AgyTargetInstallsPrivateOptionalDelegatedAlreadyInstalled(t *testing.T) {
+	home := withFakeHome(t)
+	repo := writeDelegatedRepo(t, home, "remote", "agy")
+	reg := &config.Registry{Delegated: map[string]config.DelegatedRepo{
+		"remote": {Repo: repo, Ref: "main", Visibility: "private", Optional: true},
+	}}
+	if err := One("remote", reg, Options{Target: "codex"}); err != nil {
+		t.Fatalf("install codex: %v", err)
+	}
+	if err := All(reg, agyOpts("", "agy")); err != nil {
+		t.Fatalf("install --all --target agy: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(hostpaths.AgySkillsDir(), "remote", "SKILL.md")); err != nil {
+		t.Fatalf("installed private delegated skill was skipped for agy: %v", err)
+	}
+}
+
 func TestInstall_AgyTargetDoesNotUninstallRenamedDelegatedWithoutAgy(t *testing.T) {
 	home := withFakeHome(t)
 	repo := writeDelegatedRepo(t, home, "remote", "ok")

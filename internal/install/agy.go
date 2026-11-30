@@ -20,15 +20,7 @@ const errDelegatedNoAgyTarget = "delegated installer does not provide an agy tar
 // delegatedProvidesAgy reports whether the delegated repo's installer plans an
 // agy target. Installers that predate agy reject --target agy, so the probe
 // plans --target all, which every installer accepts.
-func delegatedProvidesAgy(name string, repo config.DelegatedRepo) (bool, error) {
-	checkout, err := prepareDelegatedRepo(name, repo)
-	if err != nil {
-		return false, err
-	}
-	installer, err := delegatedInstaller(checkout.Dir)
-	if err != nil {
-		return false, err
-	}
+func delegatedProvidesAgy(name, installer string) (bool, error) {
 	planned, err := runDelegatedInstaller(installer, name, "plan", "all", false, "")
 	if err != nil {
 		return false, err
@@ -39,20 +31,30 @@ func delegatedProvidesAgy(name string, repo config.DelegatedRepo) (bool, error) 
 
 var errNoDelegatedAgy = errors.New(errDelegatedNoAgyTarget)
 
-// checkDelegatedAgy returns errNoDelegatedAgy when opts targets agy and the
-// delegated installer has no agy target. It returns nil for other targets.
-func checkDelegatedAgy(name string, repo config.DelegatedRepo, opts Options) error {
+// checkDelegatedAgy prepares the delegated checkout when opts targets agy and
+// returns errNoDelegatedAgy if its installer has no agy target. The returned
+// checkout is reused for the install so both steps see the same commit. For
+// other targets it returns nil and does no work.
+func checkDelegatedAgy(name string, repo config.DelegatedRepo, opts Options) (*delegatedCheckout, error) {
 	if opts.Target != config.AgyTarget {
-		return nil
+		return nil, nil
 	}
-	ok, err := delegatedProvidesAgy(name, repo)
+	checkout, err := prepareDelegatedCheckout(name, repo)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	installer, err := delegatedInstaller(checkout.Dir)
+	if err != nil {
+		return nil, err
+	}
+	ok, err := delegatedProvidesAgy(name, installer)
+	if err != nil {
+		return nil, err
 	}
 	if !ok {
-		return fmt.Errorf("delegated %s: %w", name, errNoDelegatedAgy)
+		return nil, fmt.Errorf("delegated %s: %w", name, errNoDelegatedAgy)
 	}
-	return nil
+	return &checkout, nil
 }
 
 // agyDiskName is the on-disk agy spelling of a registry skill name.

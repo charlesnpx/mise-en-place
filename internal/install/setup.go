@@ -194,9 +194,20 @@ func setupRegistrations(reg *config.Registry, opts Options, setupOpts SetupOptio
 		dnames = append(dnames, name)
 	}
 	sort.Strings(dnames)
+	var installedState *state.State
+	if opts.Target == config.AgyTarget && setupOpts.Skill == "" {
+		loaded, err := state.Load()
+		if err != nil {
+			return nil, nil, []string{err.Error()}
+		}
+		installedState = loaded
+	}
 	for _, name := range dnames {
 		repo := reg.Delegated[name]
 		if !setupIncludesSkill(name, installed, setupOpts) {
+			continue
+		}
+		if installedState != nil && shouldSkipBroadDelegated(repo, installedAs(installedState, reg, name), opts) {
 			continue
 		}
 		checkout, err := prepareDelegatedRepo(name, repo)
@@ -222,7 +233,7 @@ func setupRegistrations(reg *config.Registry, opts Options, setupOpts SetupOptio
 			continue
 		}
 		if target == config.AgyTarget {
-			ok, err := delegatedProvidesAgy(name, repo)
+			ok, err := delegatedProvidesAgy(name, installer)
 			if err != nil {
 				errors = append(errors, fmt.Sprintf("delegated %s: %v", name, err))
 				continue
