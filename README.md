@@ -40,7 +40,7 @@ mise-en-place install --all                       # install default and experime
 mise-en-place install humanizer                   # install one skill (all targets by default)
 mise-en-place install markitdown                  # verify/install one external tool
 mise-en-place install humanizer --target claude   # install only the Claude payload
-mise-en-place install --all --target agy          # install every managed skill for Antigravity CLI
+mise-en-place install --all --target agy          # install managed and agy-capable delegated skills for Antigravity CLI
 mise-en-place list
 mise-en-place install --all --strict              # fail if any optional dependency cannot be installed
 mise-en-place upgrade --all
@@ -58,7 +58,7 @@ point at another registry/skills tree while testing local changes.
 
 - **Managed skills** live in this repo under `skills/<name>/` with a
   `skill.yaml` manifest and per-target payloads. They are released via
-  per-skill semver git tags (`<skill>/<version>`).
+  per-skill semver git tags (`skill/<skill>/v<version>`).
 - **Skill renames** are declared in `registry.yaml` under `renames:` so old
   install/upgrade names resolve to the current managed or delegated skill.
 - **Delegated skills** live in their own repos (e.g. `keyframe`, `browse`) and
@@ -78,9 +78,9 @@ point at another registry/skills tree while testing local changes.
   named experimental skill with the same warning.
 - **External tools** are third-party executables used by skills. They are
   declared in `registry.yaml`, checked by `doctor`, shown by `list`, and
-  installed during `install --all` when `install_by_default: true`. The first
-  supported manager is `pipx`; there is intentionally no automatic `pip`
-  fallback.
+  installed during `install` and `install --all` when `install_by_default: true`.
+  The first supported manager is `pipx`; there is intentionally no automatic
+  `pip` fallback.
 - **Setup requirements** are declarative prerequisites exposed by managed
   manifests and delegated installer JSON. `mise-en-place setup` evaluates them
   and prints remediation without mutating shell profiles or secrets. `health`
@@ -99,7 +99,9 @@ point at another registry/skills tree while testing local changes.
   `agy` install paths, and `doctor` reports installed `agy` skills that break
   these rules. A delegated skill installs for `agy` only when its repo's
   `install-skill.sh --plan --target all` reports an `agy` target. `install
-  --all --target agy` skips delegated repos without one and prints a warning.
+  --target agy` and `install --all --target agy` skip delegated repos without
+  one and print a warning, even with `--strict`; `install <skill> --target agy`
+  fails with an error.
 
 ## Private delegated skills
 
@@ -198,11 +200,12 @@ external_tools:
     install_by_default: true
     optional: true
     required_by:
-      - ado-query
+      - ado
 ```
 
-For `install --all` with `--target all` or `--target tools`, mise-en-place
-checks for each default external tool on `PATH`. If it is missing, it runs:
+For `install` and `install --all` with `--target all` or `--target tools`,
+mise-en-place checks for each default external tool on `PATH`. If it is missing,
+it runs:
 
 ```sh
 pipx install markitdown[all]
@@ -247,7 +250,7 @@ external tools, `uninstall <skill>` removes delegated pipx tools with
 Go and other self-contained delegated CLIs should usually own their `tools`
 target from the delegated installer instead of using `registry.yaml tools:`.
 For example, `convo-relay` stages files such as
-`~/.local/bin/<tool>` under `--install-root` and report them in the installer
+`~/.local/bin/<tool>` under `--install-root` and reports them in the installer
 JSON `targets.tools.files` list. Those files are owned, hashed, upgraded, and
 removed through the normal delegated file flow.
 
@@ -323,7 +326,10 @@ convo-porter install --plan --target all --json
 
 Required flags:
 
-- `--target claude|codex|tools|all` — scope the operation. Default should be `all`.
+- `--target claude|codex|agy|tools|all` — scope the operation. Default should be
+  `all`. Supporting `agy` is optional for a delegated repo; `mise-en-place`
+  detects `agy` support by running `--plan --target all --json` and checking
+  whether `targets.agy` is present.
 - `--plan` — print the files that would be written, without modifying disk.
 - `--install` — install files. This is the default when no operation flag is
   supplied.
@@ -369,6 +375,14 @@ The JSON shape is intentionally small:
         }
       ]
     },
+    "agy": {
+      "files": [
+        {
+          "path": "/Users/alice/.gemini/config/skills/keyframe/SKILL.md",
+          "sha256": "..."
+        }
+      ]
+    },
     "tools": {
       "files": [
         {
@@ -385,6 +399,8 @@ The JSON shape is intentionally small:
 
 Rules:
 
+- `mise-en-place` looks for `install-skill.sh` (or `install.sh`) in the
+  delegated repo root.
 - `schema`, `name`, `version`, `operation`, `kind`, and `targets` are required.
 - `capabilities` and `setup` are optional but recommended for skills that need
   local auth, environment variables, or external CLIs.
@@ -404,6 +420,13 @@ Rules:
 - `sha256` is required after `install`; it is optional for `plan` and
   `uninstall`.
 - stdout must contain only JSON when `--json` is set.
+- Delegated repos that support Antigravity CLI (`agy`) must accept `--target
+  agy`, include `"agy"` in `--target all`, stage at least one `SKILL.md`
+  directly under `<root>/.gemini/config/skills/<name>/SKILL.md` (writing `:` in
+  provided names as `-`, such as `relay:steer` -> `relay-steer`), and limit
+  `agy` `SKILL.md` YAML frontmatter strictly to `name` (lowercase hyphenated,
+  matching the directory) and a non-empty `description`. `mise-en-place doctor`
+  flags installed `agy` skills that violate these rules as errors.
 - The installer may use any internal language/framework; only the flags and JSON
   output are part of the contract.
 
@@ -420,10 +443,12 @@ real `tools` target files from the delegated installer, such as
 `~/.local/bin/convo-relay`.
 
 For delegated upgrades, `mise-en-place` resolves the current source first and
-skips the reinstall when the installed version, resolved ref, and resolved
-commit are already current, all declared pipx tools are present on `PATH`, and
-all recorded installer-owned target files still exist with their recorded
-hashes. Use `mise-en-place upgrade <skill> --force` to reinstall the current
+skips the reinstall when the recorded repo URL, installed version, resolved ref,
+configured ref/channel/fallback ref, resolved commit, and per-target commits are
+already current, all declared pipx tools are present on `PATH`, and every
+currently planned target file (including any newly added target such as `agy`)
+still exists on disk with its recorded hash (and matches any hash supplied in
+the plan). Use `mise-en-place upgrade <skill> --force` to reinstall the current
 resolved version.
 
 Delegated repos using `channel: latest-release` advance by publishing stable
