@@ -100,7 +100,8 @@ point at another registry/skills tree while testing local changes.
   these rules. A delegated skill installs for `agy` only when its repo's
   `install-skill.sh --plan --target all` reports an `agy` target. `install
   --target agy` and `install --all --target agy` skip delegated repos without
-  one and print a warning; `install <skill> --target agy` fails with an error.
+  one and print a warning, even with `--strict`; `install <skill> --target agy`
+  fails with an error.
 
 ## Private delegated skills
 
@@ -420,12 +421,12 @@ Rules:
   `uninstall`.
 - stdout must contain only JSON when `--json` is set.
 - Delegated repos that support Antigravity CLI (`agy`) must accept `--target
-  agy`, include `"agy"` in `--target all`, stage skills under
-  `<root>/.gemini/config/skills/<name>/SKILL.md` (writing `:` in provided names
-  as `-`, such as `relay:steer` -> `relay-steer`), and limit `agy` `SKILL.md`
-  YAML frontmatter strictly to `name` (lowercase hyphenated, matching the
-  directory) and `description`. `mise-en-place doctor` flags installed `agy`
-  skills that violate these rules as errors.
+  agy`, include `"agy"` in `--target all`, stage at least one `SKILL.md`
+  directly under `<root>/.gemini/config/skills/<name>/SKILL.md` (writing `:` in
+  provided names as `-`, such as `relay:steer` -> `relay-steer`), and limit
+  `agy` `SKILL.md` YAML frontmatter strictly to `name` (lowercase hyphenated,
+  matching the directory) and a non-empty `description`. `mise-en-place doctor`
+  flags installed `agy` skills that violate these rules as errors.
 - The installer may use any internal language/framework; only the flags and JSON
   output are part of the contract.
 
@@ -442,12 +443,13 @@ real `tools` target files from the delegated installer, such as
 `~/.local/bin/convo-relay`.
 
 For delegated upgrades, `mise-en-place` resolves the current source first and
-skips the reinstall when the installed version, resolved ref, configured
-ref/channel/fallback ref, resolved commit, and per-target commits are already
-current, all declared pipx tools are present on `PATH`, and every currently
-planned target file (including any newly added target such as `agy`) still
-exists on disk with its recorded hash. Use `mise-en-place upgrade <skill>
---force` to reinstall the current resolved version.
+skips the reinstall when the recorded repo URL, installed version, resolved ref,
+configured ref/channel/fallback ref, resolved commit, and per-target commits are
+already current, all declared pipx tools are present on `PATH`, and every
+currently planned target file (including any newly added target such as `agy`)
+still exists on disk with its recorded hash (and matches any hash supplied in
+the plan). Use `mise-en-place upgrade <skill> --force` to reinstall the current
+resolved version.
 
 Delegated repos using `channel: latest-release` advance by publishing stable
 `vMAJOR.MINOR.PATCH` git tags. A repo that changes its packaging model should
