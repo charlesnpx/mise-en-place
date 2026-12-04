@@ -108,7 +108,7 @@ point at another registry/skills tree while testing local changes.
 Some registry entries are team-only. Public users can still use public managed
 skills; private delegated skills are intentionally optional. The intended UX is:
 
-- `mise-en-place install browse` — fail clearly if the repo is private and the
+- `mise-en-place install <private-skill>` — fail clearly if the repo is private and the
   user lacks access.
 - `mise-en-place install` — skip uninstalled private optional delegated skills.
 - `mise-en-place install --all` — attempt experimental skills too; optional
@@ -133,8 +133,8 @@ delegated:
   agent-context:
     repo: github.com/charlesnpx/agent-context
     ref: v0.4.2
-  browse:
-    repo: github.com/charlesnpx/browse
+  team-tool:
+    repo: github.com/charlesnpx/team-tool
     channel: latest-release
     fallback_ref: main
     visibility: private
@@ -146,7 +146,7 @@ delegated:
       - relay
       - relay:steer
 experimental:
-  - browse
+  - team-tool
 ```
 
 Use exact `ref` pins when reproducibility matters. Use

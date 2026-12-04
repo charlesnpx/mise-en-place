@@ -30,8 +30,8 @@ delegated:
     repo: github.com/charlesnpx/browse
     channel: latest-release
     fallback_ref: main
-    visibility: private
-    optional: true
+    visibility: public
+    optional: false
     tools:
       - executable: browse
         manager: pipx
@@ -109,7 +109,6 @@ delegated:
     optional: false
 experimental:
   - azure-static-site
-  - browse
   - feature-implement
   - agentbus
   - delegate
