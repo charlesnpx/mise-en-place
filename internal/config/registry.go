@@ -37,9 +37,10 @@ type DelegatedRepo struct {
 // and should be installed from the resolved delegated checkout.
 type DelegatedToolSpec struct {
 	Executable  string `yaml:"executable"`
-	Manager     string `yaml:"manager"`      // currently only pipx
-	Package     string `yaml:"package"`      // pipx package name, used for uninstall
-	InstallFrom string `yaml:"install_from"` // checkout; defaults to checkout
+	Manager     string `yaml:"manager"`            // "pipx" or "uv"
+	Package     string `yaml:"package"`            // package name, used for uninstall
+	InstallFrom string `yaml:"install_from"`       // checkout; defaults to checkout
+	Python      string `yaml:"python,omitempty"`   // optional, uv only, e.g. "3.12"
 }
 
 // ExternalToolSpec declares a third-party executable used by one or more
@@ -137,14 +138,25 @@ func (r *Registry) Validate() error {
 			if tool.Manager == "" {
 				return fmt.Errorf("%s missing manager", label)
 			}
-			if tool.Manager != "pipx" {
-				return fmt.Errorf("%s has invalid manager %q (expected pipx)", label, tool.Manager)
+			if tool.Manager != "pipx" && tool.Manager != "uv" {
+				return fmt.Errorf("%s has invalid manager %q (expected pipx or uv)", label, tool.Manager)
 			}
 			if tool.Package == "" {
 				return fmt.Errorf("%s missing package", label)
 			}
 			if tool.InstallFrom != "" && tool.InstallFrom != "checkout" {
 				return fmt.Errorf("%s has invalid install_from %q (expected checkout)", label, tool.InstallFrom)
+			}
+			if tool.Python != "" {
+				if strings.TrimSpace(tool.Python) == "" {
+					return fmt.Errorf("%s has blank python value", label)
+				}
+				if tool.Python != strings.TrimSpace(tool.Python) {
+					return fmt.Errorf("%s python value has surrounding whitespace", label)
+				}
+				if tool.Manager != "uv" {
+					return fmt.Errorf("%s sets python %q which is only supported for manager uv", label, tool.Python)
+				}
 			}
 		}
 	}

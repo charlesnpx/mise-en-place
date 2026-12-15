@@ -79,8 +79,9 @@ point at another registry/skills tree while testing local changes.
 - **External tools** are third-party executables used by skills. They are
   declared in `registry.yaml`, checked by `doctor`, shown by `list`, and
   installed during `install` and `install --all` when `install_by_default: true`.
-  The first supported manager is `pipx`; there is intentionally no automatic
-  `pip` fallback.
+  External tools use `pipx`; delegated repo tools support `pipx` and `uv`
+  (requiring `uv` on `PATH` for default delegated skills such as `keyframe`).
+  There is intentionally no automatic `pip` fallback.
 - **Setup requirements** are declarative prerequisites exposed by managed
   manifests and delegated installer JSON. `mise-en-place setup` evaluates them
   and prints remediation without mutating shell profiles or secrets. `health`
@@ -222,8 +223,17 @@ External tools are recorded in state after verification, but mise-en-place does
 not own or hash their files. `uninstall <tool>` forgets the state record and
 leaves the executable installed.
 
-Python package delegated repos may also declare pipx-managed tools that belong
-to that repo:
+Python package delegated repos may also declare `uv`- or `pipx`-managed tools
+that belong to that repo. Default installs include `keyframe`, which requires
+`uv` on `PATH`:
+
+```sh
+brew install uv
+# or:
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+If tools installed by `uv` are not on `PATH`, run `uv tool update-shell`.
 
 ```yaml
 delegated:
@@ -232,20 +242,27 @@ delegated:
     channel: latest-release
     tools:
       - executable: keyframe
-        manager: pipx
+        manager: uv
         package: keyframe
         install_from: checkout
+        python: "3.12"
 ```
 
-Delegated pipx tools are installed from the resolved checkout:
+Delegated tools are installed from the resolved checkout using their configured
+manager:
 
 ```sh
-pipx install --force ~/.cache/mise-en-place/repos/keyframe
+uv tool install --force --reinstall --python 3.12 --python-preference only-managed ~/.cache/mise-en-place/repos/keyframe
+# or for pipx-managed delegated tools:
+pipx install --force ~/.cache/mise-en-place/repos/<skill>
 ```
 
 These tools are recorded under the delegated skill in state. Unlike global
-external tools, `uninstall <skill>` removes delegated pipx tools with
-`pipx uninstall <package>`.
+external tools, `uninstall <skill>` removes delegated tools with
+`uv tool uninstall <package>` or `pipx uninstall <package>`. When upgrading a
+delegated skill across managers (such as `pipx` to `uv`), `mise-en-place`
+installs the new tool first and only uninstalls the superseded tool after the
+new install succeeds.
 
 Go and other self-contained delegated CLIs should usually own their `tools`
 target from the delegated installer instead of using `registry.yaml tools:`.
@@ -436,7 +453,7 @@ It maps staged paths back to the user's home directory and applies the same
 ownership, diff, backup, and state flow used for managed skills.
 
 Python package CLIs should not create `~/.local/bin` shims from their delegated
-installer. Declare the pipx tool in `registry.yaml` instead. Such installers
+installer. Declare the `uv` or `pipx` tool in `registry.yaml` instead. Such installers
 should still accept `--target tools --json` and may return an empty tools target:
 `"tools": {"files": []}`. Go and other self-contained CLIs may instead return
 real `tools` target files from the delegated installer, such as
@@ -445,7 +462,8 @@ real `tools` target files from the delegated installer, such as
 For delegated upgrades, `mise-en-place` resolves the current source first and
 skips the reinstall when the recorded repo URL, installed version, resolved ref,
 configured ref/channel/fallback ref, resolved commit, and per-target commits are
-already current, all declared pipx tools are present on `PATH`, and every
+already current, all declared delegated tools (`uv` or `pipx`) match their
+configured manager, package, and Python version and are present on `PATH`, and every
 currently planned target file (including any newly added target such as `agy`)
 still exists on disk with its recorded hash (and matches any hash supplied in
 the plan). Use `mise-en-place upgrade <skill> --force` to reinstall the current

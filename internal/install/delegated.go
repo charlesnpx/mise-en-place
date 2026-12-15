@@ -90,12 +90,24 @@ func prepareDelegatedCheckout(name string, repo config.DelegatedRepo) (delegated
 }
 
 func installDelegatedFrom(name string, repo config.DelegatedRepo, checkout delegatedCheckout, opts Options) error {
+	return installDelegatedWithMode(name, repo, checkout, opts, false)
+}
+
+func installDelegatedWithMode(name string, repo config.DelegatedRepo, checkout delegatedCheckout, opts Options, replaceOwned bool) error {
 	target := opts.Target
 	if target == "" {
 		target = "all"
 	}
 	if checkout.FallbackUsed {
 		fmt.Fprintf(os.Stderr, "warn: %s: no stable release tags found; using fallback ref %s\n", name, checkout.ResolvedRef)
+	}
+	var managerPaths map[string]string
+	if delegatedToolsRequested(target) {
+		var err error
+		managerPaths, err = preflightDelegatedTools(name, repo.Tools)
+		if err != nil {
+			return err
+		}
 	}
 	var staged *delegatedResult
 	var plan []fileOp
@@ -146,10 +158,30 @@ func installDelegatedFrom(name string, repo config.DelegatedRepo, checkout deleg
 	if err != nil {
 		return err
 	}
+	previous, hasPrevious := s.Skills[name]
 	if err := checkCollisions(s, name, plan); err != nil {
 		return err
 	}
-	applied, skipped, err := applyOwnershipPlan(s, name, plan, opts.Backup)
+	planned, err := planOwnership(s, name, plan, opts.Backup, replaceOwned)
+	if err != nil {
+		return err
+	}
+
+	var superseded []state.DelegatedTool
+	var tools []state.DelegatedTool
+	if delegatedToolsRequested(target) {
+		if hasPrevious && previous.Kind == "delegated" {
+			superseded = supersededDelegatedTools(previous.Tools, repo.Tools)
+		}
+		tools, err = installDelegatedTools(name, repo.Tools, checkout, managerPaths, snapshotSupersededTools(superseded))
+		if err != nil {
+			return err
+		}
+	} else if hasPrevious && previous.Kind == "delegated" {
+		tools = previous.Tools
+	}
+
+	applied, skipped, err := executeOwnership(planned)
 	if err != nil {
 		return err
 	}
@@ -158,15 +190,7 @@ func installDelegatedFrom(name string, repo config.DelegatedRepo, checkout deleg
 	if err != nil {
 		return err
 	}
-
-	var tools []state.DelegatedTool
-	if delegatedPipxToolsRequested(target) {
-		tools, err = installDelegatedPipxTools(name, repo.Tools, checkout)
-		if err != nil {
-			return err
-		}
-	}
-	if previous, ok := s.Skills[name]; ok && previous.Kind == "delegated" && target != "all" {
+	if hasPrevious && previous.Kind == "delegated" && target != "all" {
 		for prevTarget, record := range previous.Targets {
 			if _, replaced := files[prevTarget]; !replaced && prevTarget != target {
 				if record.Commit == "" {
@@ -193,6 +217,12 @@ func installDelegatedFrom(name string, repo config.DelegatedRepo, checkout deleg
 	if err := state.Save(s); err != nil {
 		return err
 	}
+	if replaceOwned && hasPrevious && previous.Kind == "delegated" {
+		removeObsoleteOwnedFiles(previous.Targets, files, target)
+	}
+	if len(superseded) > 0 {
+		uninstallDelegatedTools(name, superseded)
+	}
 	_ = state.AppendHistory(state.HistoryEvent{
 		Op:      "install",
 		Skill:   name,
@@ -208,6 +238,26 @@ func installDelegatedFrom(name string, repo config.DelegatedRepo, checkout deleg
 		fmt.Fprintf(os.Stderr, "partial install: skipped %d divergent file(s); skipped files were not recorded in state\n", skipped)
 	}
 	return nil
+}
+
+func removeObsoleteOwnedFiles(previous, current map[string]state.TargetRecord, target string) {
+	keep := map[string]bool{}
+	for _, tr := range current {
+		for _, fr := range tr.Files {
+			keep[fr.Path] = true
+		}
+	}
+	for prevTarget, tr := range previous {
+		if target != "all" && prevTarget != target {
+			continue
+		}
+		for _, fr := range tr.Files {
+			if keep[fr.Path] {
+				continue
+			}
+			hashSafeRemoveFile(prevTarget, fr)
+		}
+	}
 }
 
 func upgradeDelegated(name string, repo config.DelegatedRepo, opts Options) error {
@@ -258,16 +308,14 @@ func upgradeDelegated(name string, repo config.DelegatedRepo, opts Options) erro
 			current.Channel == checkout.Channel &&
 			current.FallbackRef == checkout.FallbackRef &&
 			delegatedPlannedTargetsCurrent(planned.Targets, current.Targets, checkout.Commit) &&
-			delegatedPipxToolsCurrent(repo.Tools, current.Tools) {
+			delegatedToolsCurrent(repo.Tools, current.Tools) {
 			printDelegatedNotices(name, planned.Notices)
 			fmt.Printf("%s already up to date (%s @ %s)\n", name, current.Version, current.Ref)
 			return nil
 		}
 	}
-	if err := Uninstall(name); err != nil && !errors.Is(err, errNotInstalled) {
-		return err
-	}
-	return installDelegated(name, repo, opts)
+	checkout.FallbackUsed = false
+	return installDelegatedWithMode(name, repo, checkout, opts, true)
 }
 
 func printDelegatedNotices(name string, notices []string) {
@@ -280,7 +328,7 @@ func printDelegatedNotices(name string, notices []string) {
 }
 
 func uninstallDelegated(name string, sk state.Skill) error {
-	uninstallDelegatedPipxTools(name, sk.Tools)
+	uninstallDelegatedTools(name, sk.Tools)
 	if sk.Repo != "" && sk.Ref != "" {
 		repo := config.DelegatedRepo{Repo: sk.Repo, Ref: sk.Ref}
 		checkout, err := prepareDelegatedRepo(name, repo)
