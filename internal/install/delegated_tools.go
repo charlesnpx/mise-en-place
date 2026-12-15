@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -34,34 +35,180 @@ func lookPathDelegatedManager(manager string) (string, error) {
 	}
 }
 
-func preflightDelegatedTools(name string, specs []config.DelegatedToolSpec) error {
-	checked := map[string]bool{}
+func preflightDelegatedTools(name string, specs []config.DelegatedToolSpec) (map[string]string, error) {
+	managers := make(map[string]string, len(specs))
 	for _, spec := range specs {
-		if checked[spec.Manager] {
+		if _, ok := managers[spec.Manager]; ok {
 			continue
 		}
-		checked[spec.Manager] = true
-		if _, err := lookPathDelegatedManager(spec.Manager); err != nil {
-			return fmt.Errorf("delegated %s tools: %w", name, err)
+		path, err := lookPathDelegatedManager(spec.Manager)
+		if err != nil {
+			return nil, fmt.Errorf("delegated %s tools: %w", name, err)
 		}
+		managers[spec.Manager] = path
 	}
-	return nil
+	return managers, nil
 }
 
-func installDelegatedTools(name string, specs []config.DelegatedToolSpec, checkout delegatedCheckout) ([]state.DelegatedTool, error) {
+type supersededToolSnapshot struct {
+	executable   string
+	path         string
+	canonicalDir string
+	resolvedPath string
+	lstatInfo    os.FileInfo
+	statInfo     os.FileInfo
+	isSymlink    bool
+	linkTarget   string
+}
+
+func snapshotSupersededTools(tools []state.DelegatedTool) []supersededToolSnapshot {
+	if len(tools) == 0 {
+		return nil
+	}
+	snapshots := make([]supersededToolSnapshot, 0, len(tools))
+	for _, tool := range tools {
+		p := tool.Path
+		if p == "" {
+			if found, ok := externalToolPath(tool.Executable); ok {
+				p = found
+			}
+		}
+		if p == "" {
+			continue
+		}
+		clean := filepath.Clean(p)
+		snap := supersededToolSnapshot{
+			executable:   tool.Executable,
+			path:         clean,
+			canonicalDir: canonicalEntryPath(clean),
+		}
+		if linfo, err := os.Lstat(clean); err == nil {
+			snap.lstatInfo = linfo
+			if linfo.Mode()&os.ModeSymlink != 0 {
+				snap.isSymlink = true
+				if target, err := os.Readlink(clean); err == nil {
+					snap.linkTarget = target
+				}
+			}
+		}
+		if info, err := os.Stat(clean); err == nil {
+			snap.statInfo = info
+		}
+		if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+			snap.resolvedPath = resolved
+		}
+		snapshots = append(snapshots, snap)
+	}
+	return snapshots
+}
+
+func canonicalEntryPath(path string) string {
+	clean := filepath.Clean(path)
+	if resolvedDir, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
+		return filepath.Join(resolvedDir, filepath.Base(clean))
+	}
+	return clean
+}
+
+func isUnchangedSupersededCandidate(candPath string, snap supersededToolSnapshot) bool {
+	if snap.lstatInfo == nil {
+		return false
+	}
+	clean := filepath.Clean(candPath)
+	if clean != snap.path && canonicalEntryPath(clean) != snap.canonicalDir {
+		return false
+	}
+	linfo, err := os.Lstat(clean)
+	if err != nil {
+		return false
+	}
+	if !os.SameFile(snap.lstatInfo, linfo) || linfo.Mode() != snap.lstatInfo.Mode() {
+		return false
+	}
+	if snap.isSymlink {
+		target, err := os.Readlink(clean)
+		if err != nil || target != snap.linkTarget {
+			return false
+		}
+	} else {
+		if linfo.Size() != snap.lstatInfo.Size() || !linfo.ModTime().Equal(snap.lstatInfo.ModTime()) {
+			return false
+		}
+	}
+	if snap.resolvedPath != "" {
+		resolved, err := filepath.EvalSymlinks(clean)
+		if err != nil || resolved != snap.resolvedPath {
+			return false
+		}
+	}
+	if snap.statInfo != nil {
+		info, err := os.Stat(clean)
+		if err != nil {
+			return false
+		}
+		if !os.SameFile(snap.statInfo, info) ||
+			info.Mode() != snap.statInfo.Mode() ||
+			info.Size() != snap.statInfo.Size() ||
+			!info.ModTime().Equal(snap.statInfo.ModTime()) {
+			return false
+		}
+	}
+	return true
+}
+
+func isExecutableFile(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	return info.Mode()&0o111 != 0
+}
+
+func resolveInstalledToolPath(executable string, superseded []supersededToolSnapshot) (string, bool) {
+	isSuperseded := func(cand string) bool {
+		for _, snap := range superseded {
+			if snap.executable == executable && isUnchangedSupersededCandidate(cand, snap) {
+				return true
+			}
+		}
+		return false
+	}
+	if strings.ContainsRune(executable, filepath.Separator) {
+		if isExecutableFile(executable) && !isSuperseded(executable) {
+			return executable, true
+		}
+		return "", false
+	}
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if dir == "" || !filepath.IsAbs(dir) {
+			continue
+		}
+		cand := filepath.Join(dir, executable)
+		if !isExecutableFile(cand) {
+			continue
+		}
+		if isSuperseded(cand) {
+			continue
+		}
+		return cand, true
+	}
+	return "", false
+}
+
+func installDelegatedTools(
+	name string,
+	specs []config.DelegatedToolSpec,
+	checkout delegatedCheckout,
+	managerPaths map[string]string,
+	superseded []supersededToolSnapshot,
+) ([]state.DelegatedTool, error) {
 	if len(specs) == 0 {
 		return nil, nil
-	}
-	if err := preflightDelegatedTools(name, specs); err != nil {
-		return nil, err
 	}
 
 	records := make([]state.DelegatedTool, 0, len(specs))
 	for _, spec := range specs {
-		mgrPath, err := lookPathDelegatedManager(spec.Manager)
-		if err != nil {
-			return nil, fmt.Errorf("delegated %s tools: %w", name, err)
-		}
+		mgrPath := managerPaths[spec.Manager]
 		installSource := checkout.Dir
 		var args []string
 		var pathHint string
@@ -76,8 +223,6 @@ func installDelegatedTools(name string, specs []config.DelegatedToolSpec, checko
 			}
 			args = append(args, installSource)
 			pathHint = "uv tool update-shell"
-		default:
-			return nil, fmt.Errorf("delegated %s tools: unsupported delegated tool manager %q", name, spec.Manager)
 		}
 		cmd := exec.Command(mgrPath, args...)
 		out, err := cmd.CombinedOutput()
@@ -88,7 +233,7 @@ func installDelegatedTools(name string, specs []config.DelegatedToolSpec, checko
 			}
 			return nil, fmt.Errorf("delegated %s tools: %s %s failed: %s", name, spec.Manager, strings.Join(args, " "), msg)
 		}
-		path, ok := externalToolPath(spec.Executable)
+		path, ok := resolveInstalledToolPath(spec.Executable, superseded)
 		if !ok {
 			return nil, fmt.Errorf("delegated %s tools: %s installed with %s but executable %s is not on PATH; run: %s", name, spec.Package, spec.Manager, spec.Executable, pathHint)
 		}
@@ -151,29 +296,27 @@ func uninstallDelegatedTools(skillName string, tools []state.DelegatedTool) {
 	}
 }
 
-func supersededDelegatedTools(previous, current []state.DelegatedTool) []state.DelegatedTool {
+func supersededDelegatedTools(previous []state.DelegatedTool, specs []config.DelegatedToolSpec) []state.DelegatedTool {
 	type toolKey struct {
 		manager string
 		pkg     string
 	}
-	normalize := func(tool state.DelegatedTool) toolKey {
-		mgr := tool.Manager
-		if mgr == "" {
-			mgr = "pipx"
+	normalize := func(manager, pkg, executable string) toolKey {
+		if manager == "" {
+			manager = "pipx"
 		}
-		pkg := tool.Package
 		if pkg == "" {
-			pkg = tool.Executable
+			pkg = executable
 		}
-		return toolKey{manager: mgr, pkg: pkg}
+		return toolKey{manager: manager, pkg: pkg}
 	}
-	keep := make(map[toolKey]bool, len(current))
-	for _, tool := range current {
-		keep[normalize(tool)] = true
+	keep := make(map[toolKey]bool, len(specs))
+	for _, spec := range specs {
+		keep[normalize(spec.Manager, spec.Package, spec.Executable)] = true
 	}
 	var superseded []state.DelegatedTool
 	for _, tool := range previous {
-		if !keep[normalize(tool)] {
+		if !keep[normalize(tool.Manager, tool.Package, tool.Executable)] {
 			superseded = append(superseded, tool)
 		}
 	}

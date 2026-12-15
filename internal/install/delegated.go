@@ -101,8 +101,11 @@ func installDelegatedWithMode(name string, repo config.DelegatedRepo, checkout d
 	if checkout.FallbackUsed {
 		fmt.Fprintf(os.Stderr, "warn: %s: no stable release tags found; using fallback ref %s\n", name, checkout.ResolvedRef)
 	}
+	var managerPaths map[string]string
 	if delegatedToolsRequested(target) {
-		if err := preflightDelegatedTools(name, repo.Tools); err != nil {
+		var err error
+		managerPaths, err = preflightDelegatedTools(name, repo.Tools)
+		if err != nil {
 			return err
 		}
 	}
@@ -159,13 +162,18 @@ func installDelegatedWithMode(name string, repo config.DelegatedRepo, checkout d
 	if err := checkCollisions(s, name, plan); err != nil {
 		return err
 	}
-	if err := checkOwnershipPlanPreflight(s, name, plan, opts.Backup, replaceOwned); err != nil {
+	planned, err := planOwnership(s, name, plan, opts.Backup, replaceOwned)
+	if err != nil {
 		return err
 	}
 
+	var superseded []state.DelegatedTool
 	var tools []state.DelegatedTool
 	if delegatedToolsRequested(target) {
-		tools, err = installDelegatedTools(name, repo.Tools, checkout)
+		if hasPrevious && previous.Kind == "delegated" {
+			superseded = supersededDelegatedTools(previous.Tools, repo.Tools)
+		}
+		tools, err = installDelegatedTools(name, repo.Tools, checkout, managerPaths, snapshotSupersededTools(superseded))
 		if err != nil {
 			return err
 		}
@@ -173,7 +181,7 @@ func installDelegatedWithMode(name string, repo config.DelegatedRepo, checkout d
 		tools = previous.Tools
 	}
 
-	applied, skipped, err := applyOwnershipPlanWithMode(s, name, plan, opts.Backup, replaceOwned)
+	applied, skipped, err := executeOwnership(planned)
 	if err != nil {
 		return err
 	}
@@ -212,10 +220,8 @@ func installDelegatedWithMode(name string, repo config.DelegatedRepo, checkout d
 	if replaceOwned && hasPrevious && previous.Kind == "delegated" {
 		removeObsoleteOwnedFiles(previous.Targets, files, target)
 	}
-	if delegatedToolsRequested(target) && hasPrevious && previous.Kind == "delegated" {
-		if superseded := supersededDelegatedTools(previous.Tools, tools); len(superseded) > 0 {
-			uninstallDelegatedTools(name, superseded)
-		}
+	if len(superseded) > 0 {
+		uninstallDelegatedTools(name, superseded)
 	}
 	_ = state.AppendHistory(state.HistoryEvent{
 		Op:      "install",
@@ -249,18 +255,7 @@ func removeObsoleteOwnedFiles(previous, current map[string]state.TargetRecord, t
 			if keep[fr.Path] {
 				continue
 			}
-			cur, err := artifact.SHA256File(fr.Path)
-			if err != nil {
-				continue
-			}
-			if cur != fr.SHA256 {
-				fmt.Fprintf(os.Stderr, "warn: leaving locally-modified %s (%s target)\n", fr.Path, prevTarget)
-				continue
-			}
-			if err := os.Remove(fr.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				fmt.Fprintf(os.Stderr, "warn: remove %s: %v\n", fr.Path, err)
-			}
-			pruneEmptyParents(fr.Path)
+			hashSafeRemoveFile(prevTarget, fr)
 		}
 	}
 }
@@ -317,11 +312,6 @@ func upgradeDelegated(name string, repo config.DelegatedRepo, opts Options) erro
 			printDelegatedNotices(name, planned.Notices)
 			fmt.Printf("%s already up to date (%s @ %s)\n", name, current.Version, current.Ref)
 			return nil
-		}
-	}
-	if delegatedToolsRequested(target) {
-		if err := preflightDelegatedTools(name, repo.Tools); err != nil {
-			return err
 		}
 	}
 	checkout.FallbackUsed = false

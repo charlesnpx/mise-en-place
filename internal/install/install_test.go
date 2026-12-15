@@ -2211,6 +2211,351 @@ func TestUpgrade_DelegatedUvFailurePreservesPriorPipxInstall(t *testing.T) {
 	}
 }
 
+func pathWithoutExecutable(executable string) string {
+	var kept []string
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if dir == "" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, executable)); err == nil {
+			continue
+		}
+		kept = append(kept, dir)
+	}
+	return strings.Join(kept, string(os.PathListSeparator))
+}
+
+func TestUpgrade_DelegatedPipxToUvDistinctBinDirs(t *testing.T) {
+	setupDistinctBins := func(t *testing.T, pathDirs func(mgrBin, pipxBin, uvBin string) []string) (home, pipxBin, uvBin string, pipxReg, uvReg *config.Registry) {
+		t.Helper()
+		home = withFakeHome(t)
+		withNonInteractiveStdin(t)
+
+		mgrBin := filepath.Join(home, "mgr-bin")
+		pipxBin = filepath.Join(home, "pipx-bin")
+		uvBin = filepath.Join(home, "uv-bin")
+		for _, dir := range []string{mgrBin, pipxBin, uvBin} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeFakePipx(t, mgrBin)
+		writeFakeUv(t, mgrBin)
+		t.Setenv("PIPX_FAKE_BIN", pipxBin)
+		t.Setenv("PIPX_FAKE_EXE", "keyframe")
+		t.Setenv("UV_FAKE_BIN", uvBin)
+		t.Setenv("UV_FAKE_EXE", "keyframe")
+
+		basePath := pathWithoutExecutable("keyframe")
+		dirs := append(pathDirs(mgrBin, pipxBin, uvBin), basePath)
+		t.Setenv("PATH", strings.Join(dirs, string(os.PathListSeparator)))
+
+		repo := writeDelegatedRepo(t, home, "keyframe", "ok")
+		pipxReg = &config.Registry{Delegated: map[string]config.DelegatedRepo{
+			"keyframe": {
+				Repo: repo,
+				Ref:  "main",
+				Tools: []config.DelegatedToolSpec{{
+					Executable:  "keyframe",
+					Manager:     "pipx",
+					Package:     "keyframe",
+					InstallFrom: "checkout",
+				}},
+			},
+		}}
+		uvReg = &config.Registry{Delegated: map[string]config.DelegatedRepo{
+			"keyframe": {
+				Repo: repo,
+				Ref:  "main",
+				Tools: []config.DelegatedToolSpec{{
+					Executable:  "keyframe",
+					Manager:     "uv",
+					Package:     "keyframe",
+					InstallFrom: "checkout",
+					Python:      "3.12",
+				}},
+			},
+		}}
+		return home, pipxBin, uvBin, pipxReg, uvReg
+	}
+
+	t.Run("uv bin missing from PATH preserves pipx install", func(t *testing.T) {
+		home, pipxBin, _, pipxReg, uvReg := setupDistinctBins(t, func(mgrBin, pipxBin, _ string) []string {
+			return []string{mgrBin, pipxBin}
+		})
+		if err := One("keyframe", pipxReg, Options{Target: "codex"}); err != nil {
+			t.Fatalf("initial pipx install: %v", err)
+		}
+
+		err := Upgrade("keyframe", uvReg, Options{Target: "codex"})
+		if err == nil || !strings.Contains(err.Error(), "uv tool update-shell") {
+			t.Fatalf("expected uv tool update-shell error, got: %v", err)
+		}
+
+		pipxLog, err := os.ReadFile(filepath.Join(home, "pipx.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(pipxLog), "uninstall") {
+			t.Fatalf("pipx uninstall must not run when uv executable is not on PATH:\n%s", pipxLog)
+		}
+
+		target, err := os.Readlink(filepath.Join(pipxBin, "keyframe"))
+		if err != nil || target != filepath.Join(home, "fake-pipx-venv", "keyframe") {
+			t.Fatalf("pipx-bin/keyframe should remain intact, target=%q err=%v", target, err)
+		}
+
+		s, err := state.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := s.Skills["keyframe"].Tools
+		if len(got) != 1 || got[0].Manager != "pipx" || got[0].Path != filepath.Join(pipxBin, "keyframe") {
+			t.Fatalf("state.json should keep pipx tool record, got: %+v", got)
+		}
+	})
+
+	t.Run("pipx bin before uv bin records uv path and cleans pipx shim", func(t *testing.T) {
+		home, pipxBin, uvBin, pipxReg, uvReg := setupDistinctBins(t, func(mgrBin, pipxBin, uvBin string) []string {
+			return []string{mgrBin, pipxBin, uvBin}
+		})
+		t.Setenv("DELEGATED_TOKEN", "test-token")
+
+		if err := One("keyframe", pipxReg, Options{Target: "codex"}); err != nil {
+			t.Fatalf("initial pipx install: %v", err)
+		}
+		if err := Upgrade("keyframe", uvReg, Options{Target: "codex"}); err != nil {
+			t.Fatalf("upgrade pipx -> uv: %v", err)
+		}
+
+		wantUvPath := filepath.Join(uvBin, "keyframe")
+		s, err := state.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := s.Skills["keyframe"].Tools
+		if len(got) != 1 || got[0].Manager != "uv" || got[0].Python != "3.12" || got[0].Path != wantUvPath {
+			t.Fatalf("state.json should record %s via uv, got: %+v", wantUvPath, got)
+		}
+
+		if _, err := os.Lstat(filepath.Join(pipxBin, "keyframe")); !os.IsNotExist(err) {
+			t.Fatalf("expected pipx uninstall to remove pipx-bin/keyframe, lstat err: %v", err)
+		}
+		target, err := os.Readlink(wantUvPath)
+		if err != nil || target != filepath.Join(home, "fake-uv-venv", "keyframe") {
+			t.Fatalf("expected uv-bin/keyframe to point to fake-uv-venv, target=%q err=%v", target, err)
+		}
+
+		var docOut bytes.Buffer
+		if err := Doctor(&docOut, uvReg, Options{Target: "codex"}); err != nil {
+			t.Fatalf("doctor after migration failed: %v\n%s", err, docOut.String())
+		}
+		if !strings.Contains(docOut.String(), "summary: 0 issue(s), 0 warning(s)") {
+			t.Fatalf("expected clean doctor summary, got:\n%s", docOut.String())
+		}
+
+		var upgradeErr error
+		upgradeOut := captureStdout(t, func() {
+			upgradeErr = Upgrade("keyframe", uvReg, Options{Target: "codex"})
+		})
+		if upgradeErr != nil {
+			t.Fatalf("second upgrade failed: %v", upgradeErr)
+		}
+		if !strings.Contains(upgradeOut, "already up to date") {
+			t.Fatalf("expected second upgrade to report already up to date, got: %q", upgradeOut)
+		}
+	})
+}
+
+func TestUpgrade_DelegatedRemovesUnmodifiedObsoleteFileAndPreservesModified(t *testing.T) {
+	home := withFakeHome(t)
+	withNonInteractiveStdin(t)
+
+	repo := filepath.Join(home, "delegated-obsolete-repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	v1Script := `#!/bin/sh
+set -eu
+op=install
+target=all
+install_root="$HOME"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --plan) op=plan ;;
+    --install) op=install ;;
+    --uninstall) op=uninstall ;;
+    --target) shift; target="$1" ;;
+    --install-root) shift; install_root="$1" ;;
+    --json) ;;
+  esac
+  shift
+done
+dir="$install_root/.codex/skills/delegated"
+f1="$dir/SKILL.md"
+f2="$dir/obsolete-clean.md"
+f3="$dir/obsolete-dirty.md"
+if [ "$op" = "install" ]; then
+  mkdir -p "$dir"
+  printf '# v1 skill\n' > "$f1"
+  printf '# obsolete clean\n' > "$f2"
+  printf '# obsolete dirty\n' > "$f3"
+fi
+if [ "$op" = "install" ]; then
+  s1=$(shasum -a 256 "$f1" | awk '{print $1}')
+  s2=$(shasum -a 256 "$f2" | awk '{print $1}')
+  s3=$(shasum -a 256 "$f3" | awk '{print $1}')
+  printf '{"schema":1,"name":"delegated","version":"0.2.0","operation":"%s","kind":"delegated","targets":{"codex":{"files":[{"path":"%s","sha256":"%s"},{"path":"%s","sha256":"%s"},{"path":"%s","sha256":"%s"}]}},"warnings":[]}\n' "$op" "$f1" "$s1" "$f2" "$s2" "$f3" "$s3"
+else
+  printf '{"schema":1,"name":"delegated","version":"0.2.0","operation":"%s","kind":"delegated","targets":{"codex":{"files":[{"path":"%s"},{"path":"%s"},{"path":"%s"}]}},"warnings":[]}\n' "$op" "$f1" "$f2" "$f3"
+fi
+`
+	scriptPath := filepath.Join(repo, "install-skill.sh")
+	if err := os.WriteFile(scriptPath, []byte(v1Script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repo, "git", "init", "-b", "main")
+	run(t, repo, "git", "config", "user.email", "test@example.com")
+	run(t, repo, "git", "config", "user.name", "Test")
+	run(t, repo, "git", "add", ".")
+	run(t, repo, "git", "commit", "-m", "v1")
+
+	reg := &config.Registry{Delegated: map[string]config.DelegatedRepo{
+		"delegated": {Repo: repo, Ref: "main"},
+	}}
+	if err := One("delegated", reg, Options{Target: "codex"}); err != nil {
+		t.Fatalf("install v1: %v", err)
+	}
+
+	skillDir := filepath.Join(home, ".codex", "skills", "delegated")
+	cleanObsolete := filepath.Join(skillDir, "obsolete-clean.md")
+	dirtyObsolete := filepath.Join(skillDir, "obsolete-dirty.md")
+	if err := os.WriteFile(dirtyObsolete, []byte("local edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	v2Script := `#!/bin/sh
+set -eu
+op=install
+target=all
+install_root="$HOME"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --plan) op=plan ;;
+    --install) op=install ;;
+    --uninstall) op=uninstall ;;
+    --target) shift; target="$1" ;;
+    --install-root) shift; install_root="$1" ;;
+    --json) ;;
+  esac
+  shift
+done
+dir="$install_root/.codex/skills/delegated"
+f1="$dir/SKILL.md"
+if [ "$op" = "install" ]; then
+  mkdir -p "$dir"
+  printf '# v2 skill\n' > "$f1"
+  s1=$(shasum -a 256 "$f1" | awk '{print $1}')
+  printf '{"schema":1,"name":"delegated","version":"0.3.0","operation":"%s","kind":"delegated","targets":{"codex":{"files":[{"path":"%s","sha256":"%s"}]}},"warnings":[]}\n' "$op" "$f1" "$s1"
+else
+  printf '{"schema":1,"name":"delegated","version":"0.3.0","operation":"%s","kind":"delegated","targets":{"codex":{"files":[{"path":"%s"}]}},"warnings":[]}\n' "$op" "$f1"
+fi
+`
+	if err := os.WriteFile(scriptPath, []byte(v2Script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repo, "git", "add", ".")
+	run(t, repo, "git", "commit", "-m", "v2")
+
+	var upgradeErr error
+	errOut := captureStderr(t, func() {
+		upgradeErr = Upgrade("delegated", reg, Options{Target: "codex"})
+	})
+	if upgradeErr != nil {
+		t.Fatalf("upgrade to v2: %v", upgradeErr)
+	}
+	if _, err := os.Stat(cleanObsolete); !os.IsNotExist(err) {
+		t.Fatalf("unmodified obsolete file should be removed, stat err: %v", err)
+	}
+	dirtyBody, err := os.ReadFile(dirtyObsolete)
+	if err != nil {
+		t.Fatalf("locally modified obsolete file should be preserved: %v", err)
+	}
+	if string(dirtyBody) != "local edit\n" {
+		t.Fatalf("locally modified obsolete file content = %q, want %q", string(dirtyBody), "local edit\n")
+	}
+	if !strings.Contains(errOut, "warn: leaving locally-modified") || !strings.Contains(errOut, "obsolete-dirty.md") {
+		t.Fatalf("expected warning for locally modified obsolete file, stderr:\n%s", errOut)
+	}
+	skillBody, err := os.ReadFile(filepath.Join(skillDir, "SKILL.md"))
+	if err != nil || string(skillBody) != "# v2 skill\n" {
+		t.Fatalf("SKILL.md = %q err=%v, want v2 content", string(skillBody), err)
+	}
+}
+
+func TestUpgrade_DelegatedModifiedOwnedFileFailsBeforeUvToolInstall(t *testing.T) {
+	home := withFakeHome(t)
+	withNonInteractiveStdin(t)
+	withFakeManagers(t, home, "delegated")
+	repo := writeDelegatedRepo(t, home, "delegated", "ok")
+
+	pipxReg := &config.Registry{Delegated: map[string]config.DelegatedRepo{
+		"delegated": {
+			Repo: repo,
+			Ref:  "main",
+			Tools: []config.DelegatedToolSpec{{
+				Executable:  "delegated",
+				Manager:     "pipx",
+				Package:     "delegated",
+				InstallFrom: "checkout",
+			}},
+		},
+	}}
+	if err := One("delegated", pipxReg, Options{Target: "codex"}); err != nil {
+		t.Fatalf("initial pipx install: %v", err)
+	}
+
+	skillPath := filepath.Join(home, ".codex", "skills", "delegated", "SKILL.md")
+	if err := os.WriteFile(skillPath, []byte("local user edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	uvReg := &config.Registry{Delegated: map[string]config.DelegatedRepo{
+		"delegated": {
+			Repo: repo,
+			Ref:  "main",
+			Tools: []config.DelegatedToolSpec{{
+				Executable:  "delegated",
+				Manager:     "uv",
+				Package:     "delegated",
+				InstallFrom: "checkout",
+				Python:      "3.12",
+			}},
+		},
+	}}
+	err := Upgrade("delegated", uvReg, Options{Target: "codex"})
+	if err == nil {
+		t.Fatal("expected non-interactive upgrade with locally modified owned file to fail")
+	}
+	if !strings.Contains(err.Error(), "existing file differs") || strings.Contains(err.Error(), "unmanaged") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(home, "uv.log")); !os.IsNotExist(statErr) {
+		t.Fatalf("uv tool install must not run when ownership planning fails, stat err: %v", statErr)
+	}
+	body, err := os.ReadFile(skillPath)
+	if err != nil || string(body) != "local user edit\n" {
+		t.Fatalf("locally modified file should remain untouched, body=%q err=%v", string(body), err)
+	}
+	s, err := state.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Skills["delegated"].Tools; len(got) != 1 || got[0].Manager != "pipx" {
+		t.Fatalf("prior pipx state should remain intact, got: %+v", got)
+	}
+}
+
 func TestUninstall_DelegatedUvToolCallsUvToolUninstall(t *testing.T) {
 	home := withFakeHome(t)
 	bin := withFakeUv(t, home, "delegated")
