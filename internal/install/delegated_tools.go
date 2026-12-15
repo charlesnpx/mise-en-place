@@ -51,14 +51,8 @@ func preflightDelegatedTools(name string, specs []config.DelegatedToolSpec) (map
 }
 
 type supersededToolSnapshot struct {
-	executable   string
-	path         string
-	canonicalDir string
-	resolvedPath string
-	lstatInfo    os.FileInfo
-	statInfo     os.FileInfo
-	isSymlink    bool
-	linkTarget   string
+	executable string
+	info       os.FileInfo
 }
 
 func snapshotSupersededTools(tools []state.DelegatedTool) []supersededToolSnapshot {
@@ -76,123 +70,73 @@ func snapshotSupersededTools(tools []state.DelegatedTool) []supersededToolSnapsh
 		if p == "" {
 			continue
 		}
-		clean := filepath.Clean(p)
-		snap := supersededToolSnapshot{
-			executable:   tool.Executable,
-			path:         clean,
-			canonicalDir: canonicalEntryPath(clean),
+		info, err := os.Stat(p)
+		if err != nil {
+			continue
 		}
-		if linfo, err := os.Lstat(clean); err == nil {
-			snap.lstatInfo = linfo
-			if linfo.Mode()&os.ModeSymlink != 0 {
-				snap.isSymlink = true
-				if target, err := os.Readlink(clean); err == nil {
-					snap.linkTarget = target
-				}
-			}
-		}
-		if info, err := os.Stat(clean); err == nil {
-			snap.statInfo = info
-		}
-		if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-			snap.resolvedPath = resolved
-		}
-		snapshots = append(snapshots, snap)
+		snapshots = append(snapshots, supersededToolSnapshot{
+			executable: tool.Executable,
+			info:       info,
+		})
 	}
 	return snapshots
 }
 
-func canonicalEntryPath(path string) string {
-	clean := filepath.Clean(path)
-	if resolvedDir, err := filepath.EvalSymlinks(filepath.Dir(clean)); err == nil {
-		return filepath.Join(resolvedDir, filepath.Base(clean))
-	}
-	return clean
-}
-
-func isUnchangedSupersededCandidate(candPath string, snap supersededToolSnapshot) bool {
-	if snap.lstatInfo == nil {
-		return false
-	}
-	clean := filepath.Clean(candPath)
-	if clean != snap.path && canonicalEntryPath(clean) != snap.canonicalDir {
-		return false
-	}
-	linfo, err := os.Lstat(clean)
-	if err != nil {
-		return false
-	}
-	if !os.SameFile(snap.lstatInfo, linfo) || linfo.Mode() != snap.lstatInfo.Mode() {
-		return false
-	}
-	if snap.isSymlink {
-		target, err := os.Readlink(clean)
-		if err != nil || target != snap.linkTarget {
-			return false
-		}
-	} else {
-		if linfo.Size() != snap.lstatInfo.Size() || !linfo.ModTime().Equal(snap.lstatInfo.ModTime()) {
-			return false
-		}
-	}
-	if snap.resolvedPath != "" {
-		resolved, err := filepath.EvalSymlinks(clean)
-		if err != nil || resolved != snap.resolvedPath {
-			return false
-		}
-	}
-	if snap.statInfo != nil {
-		info, err := os.Stat(clean)
-		if err != nil {
-			return false
-		}
-		if !os.SameFile(snap.statInfo, info) ||
-			info.Mode() != snap.statInfo.Mode() ||
-			info.Size() != snap.statInfo.Size() ||
-			!info.ModTime().Equal(snap.statInfo.ModTime()) {
-			return false
-		}
-	}
-	return true
-}
-
-func isExecutableFile(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() {
-		return false
-	}
-	return info.Mode()&0o111 != 0
-}
-
 func resolveInstalledToolPath(executable string, superseded []supersededToolSnapshot) (string, bool) {
-	isSuperseded := func(cand string) bool {
-		for _, snap := range superseded {
-			if snap.executable == executable && isUnchangedSupersededCandidate(cand, snap) {
-				return true
-			}
-		}
-		return false
-	}
-	if strings.ContainsRune(executable, filepath.Separator) {
-		if isExecutableFile(executable) && !isSuperseded(executable) {
-			return executable, true
-		}
-		return "", false
+	if len(superseded) == 0 {
+		return externalToolPath(executable)
 	}
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
 		if dir == "" || !filepath.IsAbs(dir) {
 			continue
 		}
 		cand := filepath.Join(dir, executable)
-		if !isExecutableFile(cand) {
+		info, err := os.Stat(cand)
+		if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
 			continue
 		}
-		if isSuperseded(cand) {
+		matched := false
+		for _, snap := range superseded {
+			if snap.executable == executable &&
+				os.SameFile(snap.info, info) &&
+				snap.info.Mode() == info.Mode() &&
+				snap.info.Size() == info.Size() &&
+				snap.info.ModTime().Equal(info.ModTime()) {
+				matched = true
+				break
+			}
+		}
+		if matched {
 			continue
 		}
 		return cand, true
 	}
 	return "", false
+}
+
+func verifyInstalledToolPaths(name string, tools []state.DelegatedTool) error {
+	for _, tool := range tools {
+		resolved, ok := externalToolPath(tool.Executable)
+		if !ok {
+			return fmt.Errorf("delegated %s tools: executable %s is not on PATH after installing %s", name, tool.Executable, tool.Path)
+		}
+		if !sameToolFile(resolved, tool.Path) {
+			return fmt.Errorf("delegated %s tools: executable %s on PATH resolves to %s, shadowing newly installed %s; remove %s or put %s earlier on PATH and re-run", name, tool.Executable, resolved, tool.Path, resolved, filepath.Dir(tool.Path))
+		}
+	}
+	return nil
+}
+
+func sameToolFile(a, b string) bool {
+	infoA, errA := os.Stat(a)
+	if errA != nil {
+		return false
+	}
+	infoB, errB := os.Stat(b)
+	if errB != nil {
+		return false
+	}
+	return os.SameFile(infoA, infoB)
 }
 
 func installDelegatedTools(

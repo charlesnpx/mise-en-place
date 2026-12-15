@@ -177,6 +177,12 @@ func installDelegatedWithMode(name string, repo config.DelegatedRepo, checkout d
 		if err != nil {
 			return err
 		}
+		if len(superseded) > 0 {
+			uninstallDelegatedTools(name, superseded)
+		}
+		if err := verifyInstalledToolPaths(name, tools); err != nil {
+			return err
+		}
 	} else if hasPrevious && previous.Kind == "delegated" {
 		tools = previous.Tools
 	}
@@ -219,9 +225,6 @@ func installDelegatedWithMode(name string, repo config.DelegatedRepo, checkout d
 	}
 	if replaceOwned && hasPrevious && previous.Kind == "delegated" {
 		removeObsoleteOwnedFiles(previous.Targets, files, target)
-	}
-	if len(superseded) > 0 {
-		uninstallDelegatedTools(name, superseded)
 	}
 	_ = state.AppendHistory(state.HistoryEvent{
 		Op:      "install",

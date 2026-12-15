@@ -122,6 +122,10 @@ if [ "$1" = "install" ]; then
   chmod 755 "$venv/$PIPX_FAKE_EXE"
   ln -sf "$venv/$PIPX_FAKE_EXE" "$PIPX_FAKE_BIN/$PIPX_FAKE_EXE"
 elif [ "$1" = "uninstall" ]; then
+  if [ -n "${PIPX_FAKE_UNINSTALL_FAIL:-}" ]; then
+    echo "simulated pipx uninstall failure" >&2
+    exit 1
+  fi
   target="$(readlink "$PIPX_FAKE_BIN/$PIPX_FAKE_EXE" 2>/dev/null || true)"
   if [ "$target" = "$venv/$PIPX_FAKE_EXE" ]; then
     rm -f "$PIPX_FAKE_BIN/$PIPX_FAKE_EXE"
@@ -2363,6 +2367,39 @@ func TestUpgrade_DelegatedPipxToUvDistinctBinDirs(t *testing.T) {
 		}
 		if !strings.Contains(upgradeOut, "already up to date") {
 			t.Fatalf("expected second upgrade to report already up to date, got: %q", upgradeOut)
+		}
+	})
+
+	t.Run("pipx uninstall failure leaves shadowing shim and preserves pipx state", func(t *testing.T) {
+		_, pipxBin, uvBin, pipxReg, uvReg := setupDistinctBins(t, func(mgrBin, pipxBin, uvBin string) []string {
+			return []string{mgrBin, pipxBin, uvBin}
+		})
+
+		if err := One("keyframe", pipxReg, Options{Target: "codex"}); err != nil {
+			t.Fatalf("initial pipx install: %v", err)
+		}
+
+		t.Setenv("PIPX_FAKE_UNINSTALL_FAIL", "1")
+		pipxPath := filepath.Join(pipxBin, "keyframe")
+		uvPath := filepath.Join(uvBin, "keyframe")
+
+		for attempt := 1; attempt <= 2; attempt++ {
+			err := Upgrade("keyframe", uvReg, Options{Target: "codex"})
+			if err == nil {
+				t.Fatalf("attempt %d: expected shadowing error when pipx uninstall fails", attempt)
+			}
+			if !strings.Contains(err.Error(), pipxPath) || !strings.Contains(err.Error(), uvPath) {
+				t.Fatalf("attempt %d: error should name both %q and %q, got: %v", attempt, pipxPath, uvPath, err)
+			}
+
+			s, err := state.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := s.Skills["keyframe"].Tools
+			if len(got) != 1 || got[0].Manager != "pipx" || got[0].Path != pipxPath {
+				t.Fatalf("attempt %d: state.json should preserve pipx tool record at %s, got: %+v", attempt, pipxPath, got)
+			}
 		}
 	})
 }
