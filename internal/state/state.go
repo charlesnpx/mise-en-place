@@ -67,6 +67,7 @@ type DelegatedTool struct {
 	Path          string    `json:"path"`
 	Manager       string    `json:"manager"`
 	Package       string    `json:"package"`
+	Python        string    `json:"python,omitempty"`
 	InstallSource string    `json:"install_source"`
 	Installed     bool      `json:"installed"`
 	InstalledAt   time.Time `json:"installed_at,omitempty"`

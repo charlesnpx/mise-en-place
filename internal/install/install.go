@@ -299,23 +299,7 @@ func hashSafeRemoveInstalled(name string, sk state.Skill) error {
 	}
 	for targetName, tr := range sk.Targets {
 		for _, fr := range tr.Files {
-			cur, err := artifact.SHA256File(fr.Path)
-			if err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					continue
-				}
-				fmt.Fprintf(os.Stderr, "warn: hash %s: %v\n", fr.Path, err)
-				continue
-			}
-			if cur != fr.SHA256 {
-				fmt.Fprintf(os.Stderr, "warn: leaving locally-modified %s (%s target)\n", fr.Path, targetName)
-				continue
-			}
-			if err := os.Remove(fr.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				fmt.Fprintf(os.Stderr, "warn: remove %s: %v\n", fr.Path, err)
-			}
-			// Try to prune now-empty parent directories under known host roots.
-			pruneEmptyParents(fr.Path)
+			hashSafeRemoveFile(targetName, fr)
 		}
 	}
 
@@ -326,6 +310,25 @@ func hashSafeRemoveInstalled(name string, sk state.Skill) error {
 	_ = state.AppendHistory(state.HistoryEvent{Op: "uninstall", Skill: name})
 	fmt.Printf("uninstalled %s\n", name)
 	return nil
+}
+
+func hashSafeRemoveFile(targetName string, fr state.FileRecord) {
+	cur, err := artifact.SHA256File(fr.Path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		fmt.Fprintf(os.Stderr, "warn: hash %s: %v\n", fr.Path, err)
+		return
+	}
+	if cur != fr.SHA256 {
+		fmt.Fprintf(os.Stderr, "warn: leaving locally-modified %s (%s target)\n", fr.Path, targetName)
+		return
+	}
+	if err := os.Remove(fr.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(os.Stderr, "warn: remove %s: %v\n", fr.Path, err)
+	}
+	pruneEmptyParents(fr.Path)
 }
 
 func pruneEmptyParents(filePath string) {
@@ -408,7 +411,11 @@ func installManaged(name string, opts Options) error {
 	if err := checkCollisions(s, name, plan); err != nil {
 		return err
 	}
-	applied, skipped, err := applyOwnershipPlan(s, name, plan, opts.Backup)
+	planned, err := planOwnership(s, name, plan, opts.Backup, false)
+	if err != nil {
+		return err
+	}
+	applied, skipped, err := executeOwnership(planned)
 	if err != nil {
 		return err
 	}
@@ -603,83 +610,113 @@ func checkDestinationConflicts(s *state.State, self string, plan []fileOp) error
 	return nil
 }
 
-func applyOwnershipPlan(s *state.State, self string, plan []fileOp, backup bool) ([]fileOp, int, error) {
-	owned := map[string]bool{}
+type ownershipAction int
+
+const (
+	ownershipInstall ownershipAction = iota
+	ownershipUpToDate
+	ownershipBackupAndInstall
+	ownershipSkip
+)
+
+type plannedOwnershipOp struct {
+	op     fileOp
+	action ownershipAction
+}
+
+func planOwnership(s *state.State, self string, plan []fileOp, backup, replaceOwned bool) ([]plannedOwnershipOp, error) {
+	owned := map[string]string{}
 	if sk, ok := s.Skills[self]; ok {
 		for _, tr := range sk.Targets {
 			for _, fr := range tr.Files {
-				owned[fr.Path] = true
+				owned[fr.Path] = fr.SHA256
 			}
 		}
 	}
-	var applied []fileOp
-	skipped := 0
+
+	planned := make([]plannedOwnershipOp, 0, len(plan))
 	for _, op := range plan {
 		if _, err := os.Stat(op.dst); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				if err := installPlannedFile(op); err != nil {
-					return nil, skipped, err
-				}
-				applied = append(applied, op)
+				planned = append(planned, plannedOwnershipOp{op: op, action: ownershipInstall})
 				continue
 			}
-			return nil, skipped, err
+			return nil, err
 		}
 
 		currentHash, err := artifact.SHA256File(op.dst)
 		if err != nil {
-			return nil, skipped, fmt.Errorf("hash existing file %s: %w", op.dst, err)
+			return nil, fmt.Errorf("hash existing file %s: %w", op.dst, err)
 		}
 		if currentHash == op.sha256 {
-			fmt.Printf("Skipping, skill up to date: %s\n", op.dst)
-			applied = append(applied, op)
+			planned = append(planned, plannedOwnershipOp{op: op, action: ownershipUpToDate})
+			continue
+		}
+
+		prevHash, isOwned := owned[op.dst]
+		if replaceOwned && isOwned && prevHash == currentHash {
+			planned = append(planned, plannedOwnershipOp{op: op, action: ownershipInstall})
 			continue
 		}
 
 		if backup {
-			if err := backupExisting(op.dst); err != nil {
-				return nil, skipped, err
-			}
-			if err := installPlannedFile(op); err != nil {
-				return nil, skipped, err
-			}
-			applied = append(applied, op)
+			planned = append(planned, plannedOwnershipOp{op: op, action: ownershipBackupAndInstall})
 			continue
 		}
 
 		if !isInteractiveStdin() {
 			ownerHint := "existing"
-			if !owned[op.dst] {
+			if !isOwned {
 				ownerHint = "unmanaged existing"
 			}
-			return nil, skipped, fmt.Errorf("%s file differs at %s (run in a terminal to choose overwrite, backup, or skip; or pass --backup to back up and overwrite)", ownerHint, op.dst)
+			return nil, fmt.Errorf("%s file differs at %s (run in a terminal to choose overwrite, backup, or skip; or pass --backup to back up and overwrite)", ownerHint, op.dst)
 		}
 
 		printPlannedDiff(op)
 		action, err := promptDivergentAction(op.dst)
 		if err != nil {
-			return nil, skipped, err
+			return nil, err
 		}
 		switch action {
 		case "overwrite":
-			if err := installPlannedFile(op); err != nil {
-				return nil, skipped, err
-			}
-			applied = append(applied, op)
+			planned = append(planned, plannedOwnershipOp{op: op, action: ownershipInstall})
 		case "backup":
-			if err := backupExisting(op.dst); err != nil {
-				return nil, skipped, err
-			}
-			if err := installPlannedFile(op); err != nil {
-				return nil, skipped, err
-			}
-			applied = append(applied, op)
+			planned = append(planned, plannedOwnershipOp{op: op, action: ownershipBackupAndInstall})
 		case "skip":
-			fmt.Fprintf(os.Stderr, "skipped divergent file: %s\n", op.dst)
-			skipped++
-			continue
+			planned = append(planned, plannedOwnershipOp{op: op, action: ownershipSkip})
 		default:
-			return nil, skipped, fmt.Errorf("unknown install action %q", action)
+			return nil, fmt.Errorf("unknown install action %q", action)
+		}
+	}
+	return planned, nil
+}
+
+func executeOwnership(planned []plannedOwnershipOp) ([]fileOp, int, error) {
+	var applied []fileOp
+	skipped := 0
+	for _, item := range planned {
+		switch item.action {
+		case ownershipInstall:
+			if err := installPlannedFile(item.op); err != nil {
+				return nil, skipped, err
+			}
+			applied = append(applied, item.op)
+		case ownershipUpToDate:
+			fmt.Printf("Skipping, skill up to date: %s\n", item.op.dst)
+			applied = append(applied, item.op)
+		case ownershipBackupAndInstall:
+			if err := backupExisting(item.op.dst); err != nil {
+				return nil, skipped, err
+			}
+			if err := installPlannedFile(item.op); err != nil {
+				return nil, skipped, err
+			}
+			applied = append(applied, item.op)
+		case ownershipSkip:
+			fmt.Fprintf(os.Stderr, "skipped divergent file: %s\n", item.op.dst)
+			skipped++
+		default:
+			return nil, skipped, fmt.Errorf("unknown planned ownership action %d", item.action)
 		}
 	}
 	return applied, skipped, nil
@@ -884,7 +921,7 @@ func PrintList(w io.Writer, s *state.State, reg *config.Registry) {
 			attrs = append(attrs, "optional")
 		}
 		if len(d.Tools) > 0 {
-			attrs = append(attrs, "pipx tools")
+			attrs = append(attrs, delegatedToolsLabel(d.Tools))
 		}
 		if reg.IsExperimental(n) {
 			attrs = append(attrs, "experimental")
@@ -932,6 +969,23 @@ func PrintList(w io.Writer, s *state.State, reg *config.Registry) {
 		}
 		fmt.Fprintf(w, "%s%s (%s)%s\n", marker, n, strings.Join(attrs, ", "), path)
 	}
+}
+
+func delegatedToolsLabel(tools []config.DelegatedToolSpec) string {
+	seen := map[string]bool{}
+	var managers []string
+	for _, t := range tools {
+		if t.Manager == "" || seen[t.Manager] {
+			continue
+		}
+		seen[t.Manager] = true
+		managers = append(managers, t.Manager)
+	}
+	if len(managers) == 0 {
+		return "tools"
+	}
+	sort.Strings(managers)
+	return strings.Join(managers, "/") + " tools"
 }
 
 func installedAs(s *state.State, reg *config.Registry, canonicalName string) bool {

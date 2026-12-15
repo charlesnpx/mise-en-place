@@ -31,8 +31,9 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 		Tools: []DelegatedTool{{
 			Executable:    "humanizer",
 			Path:          "/x/bin/humanizer",
-			Manager:       "pipx",
+			Manager:       "uv",
 			Package:       "humanizer",
+			Python:        "3.12",
 			InstallSource: "/x/repo",
 			Installed:     true,
 			InstalledAt:   time.Now().UTC().Truncate(time.Second),
@@ -54,7 +55,7 @@ func TestSaveLoadRoundTrip(t *testing.T) {
 	if got := out.Skills["humanizer"].Version; got != "2.3.0" {
 		t.Errorf("humanizer version: got %q", got)
 	}
-	if len(out.Skills["humanizer"].Tools) != 1 || out.Skills["humanizer"].Tools[0].Executable != "humanizer" {
+	if len(out.Skills["humanizer"].Tools) != 1 || out.Skills["humanizer"].Tools[0].Executable != "humanizer" || out.Skills["humanizer"].Tools[0].Python != "3.12" {
 		t.Errorf("delegated tools roundtrip: %+v", out.Skills["humanizer"].Tools)
 	}
 }
