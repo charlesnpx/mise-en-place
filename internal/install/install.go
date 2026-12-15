@@ -603,15 +603,56 @@ func checkDestinationConflicts(s *state.State, self string, plan []fileOp) error
 	return nil
 }
 
-func applyOwnershipPlan(s *state.State, self string, plan []fileOp, backup bool) ([]fileOp, int, error) {
-	owned := map[string]bool{}
+func ownedFileHashes(s *state.State, self string) map[string]string {
+	owned := map[string]string{}
 	if sk, ok := s.Skills[self]; ok {
 		for _, tr := range sk.Targets {
 			for _, fr := range tr.Files {
-				owned[fr.Path] = true
+				owned[fr.Path] = fr.SHA256
 			}
 		}
 	}
+	return owned
+}
+
+func checkOwnershipPlanPreflight(s *state.State, self string, plan []fileOp, backup, replaceOwned bool) error {
+	if backup || isInteractiveStdin() {
+		return nil
+	}
+	owned := ownedFileHashes(s, self)
+	for _, op := range plan {
+		if _, err := os.Stat(op.dst); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return err
+		}
+		currentHash, err := artifact.SHA256File(op.dst)
+		if err != nil {
+			return fmt.Errorf("hash existing file %s: %w", op.dst, err)
+		}
+		if currentHash == op.sha256 {
+			continue
+		}
+		prevHash, isOwned := owned[op.dst]
+		if replaceOwned && isOwned && prevHash == currentHash {
+			continue
+		}
+		ownerHint := "existing"
+		if !isOwned {
+			ownerHint = "unmanaged existing"
+		}
+		return fmt.Errorf("%s file differs at %s (run in a terminal to choose overwrite, backup, or skip; or pass --backup to back up and overwrite)", ownerHint, op.dst)
+	}
+	return nil
+}
+
+func applyOwnershipPlan(s *state.State, self string, plan []fileOp, backup bool) ([]fileOp, int, error) {
+	return applyOwnershipPlanWithMode(s, self, plan, backup, false)
+}
+
+func applyOwnershipPlanWithMode(s *state.State, self string, plan []fileOp, backup, replaceOwned bool) ([]fileOp, int, error) {
+	owned := ownedFileHashes(s, self)
 	var applied []fileOp
 	skipped := 0
 	for _, op := range plan {
@@ -636,6 +677,15 @@ func applyOwnershipPlan(s *state.State, self string, plan []fileOp, backup bool)
 			continue
 		}
 
+		prevHash, isOwned := owned[op.dst]
+		if replaceOwned && isOwned && prevHash == currentHash {
+			if err := installPlannedFile(op); err != nil {
+				return nil, skipped, err
+			}
+			applied = append(applied, op)
+			continue
+		}
+
 		if backup {
 			if err := backupExisting(op.dst); err != nil {
 				return nil, skipped, err
@@ -649,7 +699,7 @@ func applyOwnershipPlan(s *state.State, self string, plan []fileOp, backup bool)
 
 		if !isInteractiveStdin() {
 			ownerHint := "existing"
-			if !owned[op.dst] {
+			if !isOwned {
 				ownerHint = "unmanaged existing"
 			}
 			return nil, skipped, fmt.Errorf("%s file differs at %s (run in a terminal to choose overwrite, backup, or skip; or pass --backup to back up and overwrite)", ownerHint, op.dst)
@@ -884,7 +934,7 @@ func PrintList(w io.Writer, s *state.State, reg *config.Registry) {
 			attrs = append(attrs, "optional")
 		}
 		if len(d.Tools) > 0 {
-			attrs = append(attrs, "pipx tools")
+			attrs = append(attrs, delegatedToolsLabel(d.Tools))
 		}
 		if reg.IsExperimental(n) {
 			attrs = append(attrs, "experimental")
@@ -932,6 +982,23 @@ func PrintList(w io.Writer, s *state.State, reg *config.Registry) {
 		}
 		fmt.Fprintf(w, "%s%s (%s)%s\n", marker, n, strings.Join(attrs, ", "), path)
 	}
+}
+
+func delegatedToolsLabel(tools []config.DelegatedToolSpec) string {
+	seen := map[string]bool{}
+	var managers []string
+	for _, t := range tools {
+		if t.Manager == "" || seen[t.Manager] {
+			continue
+		}
+		seen[t.Manager] = true
+		managers = append(managers, t.Manager)
+	}
+	if len(managers) == 0 {
+		return "tools"
+	}
+	sort.Strings(managers)
+	return strings.Join(managers, "/") + " tools"
 }
 
 func installedAs(s *state.State, reg *config.Registry, canonicalName string) bool {

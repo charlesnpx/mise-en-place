@@ -121,7 +121,7 @@ func Doctor(w io.Writer, reg *config.Registry, opts Options) error {
 				counts.reportDelegatedDependency(w, name, repo, recorded, orphan, finding)
 			}
 		}
-		for _, finding := range delegatedToolFindings(w, name, repo, contract.Target) {
+		for _, finding := range delegatedToolFindings(w, s, name, repo, contract.Target) {
 			counts.reportDelegatedDependency(w, name, repo, recorded, orphan, finding)
 		}
 		printDelegatedDoctorContractOK(w, name, contract)
@@ -276,7 +276,7 @@ func delegatedResourceFindings(name string, contract *delegatedDoctorContract, v
 		}
 		findings = append(findings, missingDelegatedTargetFiles(host, target, repair)...)
 	}
-	if target, ok := contract.Planned.Targets["tools"]; ok && delegatedPipxToolsRequested(contract.Target) {
+	if target, ok := contract.Planned.Targets["tools"]; ok && delegatedToolsRequested(contract.Target) {
 		findings = append(findings, missingDelegatedTargetFiles("tools", target, repair)...)
 	}
 	return findings
@@ -306,18 +306,55 @@ func missingDelegatedTargetFiles(targetName string, target delegatedTargetResult
 	return findings
 }
 
-func delegatedToolFindings(w io.Writer, name string, repo config.DelegatedRepo, target string) []string {
-	if !delegatedPipxToolsRequested(target) {
+func delegatedToolFindings(w io.Writer, s *state.State, name string, repo config.DelegatedRepo, target string) []string {
+	if !delegatedToolsRequested(target) || len(repo.Tools) == 0 {
 		return nil
 	}
+	sk, hasSkill := s.Skills[name]
+	if hasSkill && sk.Kind != "delegated" {
+		hasSkill = false
+	}
+	recordedTools := map[string]state.DelegatedTool{}
+	if hasSkill {
+		for _, rec := range sk.Tools {
+			recordedTools[rec.Executable] = rec
+		}
+	}
+	checkedManagers := map[string]bool{}
+	managerMissing := map[string]bool{}
 	var findings []string
 	for _, tool := range repo.Tools {
+		if !checkedManagers[tool.Manager] {
+			checkedManagers[tool.Manager] = true
+			if _, err := lookPathDelegatedManager(tool.Manager); err != nil {
+				managerMissing[tool.Manager] = true
+				findings = append(findings, err.Error())
+			}
+		}
 		path, ok := externalToolPath(tool.Executable)
 		if !ok {
 			findings = append(findings, fmt.Sprintf("missing delegated tool executable %s on PATH; repair with: mise-en-place install %s", tool.Executable, name))
-			continue
 		}
-		fmt.Fprintf(w, "ok: delegated %s tool %s found at %s\n", name, tool.Executable, path)
+		drifted := false
+		if hasSkill {
+			rec, recOK := recordedTools[tool.Executable]
+			if !recOK {
+				drifted = true
+				findings = append(findings, fmt.Sprintf("delegated tool %s not recorded in state; repair with: mise-en-place upgrade %s", tool.Executable, name))
+			} else {
+				if rec.Manager != tool.Manager {
+					drifted = true
+					findings = append(findings, fmt.Sprintf("delegated tool %s manager drift (installed %q, expected %q); repair with: mise-en-place upgrade %s", tool.Executable, rec.Manager, tool.Manager, name))
+				}
+				if rec.Python != tool.Python {
+					drifted = true
+					findings = append(findings, fmt.Sprintf("delegated tool %s python drift (installed %q, expected %q); repair with: mise-en-place upgrade %s", tool.Executable, rec.Python, tool.Python, name))
+				}
+			}
+		}
+		if ok && !drifted && !managerMissing[tool.Manager] {
+			fmt.Fprintf(w, "ok: delegated %s tool %s found at %s\n", name, tool.Executable, path)
+		}
 	}
 	return findings
 }

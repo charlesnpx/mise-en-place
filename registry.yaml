@@ -45,9 +45,10 @@ delegated:
     optional: false
     tools:
       - executable: keyframe
-        manager: pipx
+        manager: uv
         package: keyframe
         install_from: checkout
+        python: "3.12"
   paperclip:
     repo: github.com/charlesnpx/paperclip
     channel: latest-release

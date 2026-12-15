@@ -226,6 +226,10 @@ func TestBundledRegistry_FeatureImplement(t *testing.T) {
 	if got := r.ProvidedSkills("convo-porter"); len(got) != 2 || got[0] != "export-to-claude" || got[1] != "export-to-codex" {
 		t.Fatalf("convo-porter provides: %v", got)
 	}
+	kf, ok := r.Delegated["keyframe"]
+	if !ok || len(kf.Tools) != 1 || kf.Tools[0].Manager != "uv" || kf.Tools[0].Python != "3.12" {
+		t.Fatalf("keyframe tool spec: %+v", kf.Tools)
+	}
 }
 
 func TestLoadRegistry_InvalidDelegatedProvides(t *testing.T) {
@@ -449,10 +453,47 @@ external_tools:
 	}
 }
 
-func TestLoadRegistry_InvalidDelegatedTool(t *testing.T) {
+func TestLoadRegistry_DelegatedUvTool(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "registry.yaml")
 	if err := os.WriteFile(path, []byte(`
+delegated:
+  pinned:
+    repo: github.com/charlesnpx/pinned
+    ref: main
+    tools:
+      - executable: pinned
+        manager: uv
+        package: pinned
+        install_from: checkout
+        python: "3.12"
+  unpinned:
+    repo: github.com/charlesnpx/unpinned
+    ref: main
+    tools:
+      - executable: unpinned
+        manager: uv
+        package: unpinned
+        install_from: checkout
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := LoadRegistry(path)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := r.Delegated["pinned"].Tools[0]; got.Manager != "uv" || got.Python != "3.12" {
+		t.Fatalf("pinned tool: %+v", got)
+	}
+	if got := r.Delegated["unpinned"].Tools[0]; got.Manager != "uv" || got.Python != "" {
+		t.Fatalf("unpinned tool: %+v", got)
+	}
+}
+
+func TestLoadRegistry_InvalidDelegatedTool(t *testing.T) {
+	dir := t.TempDir()
+	cases := map[string]string{
+		"invalid manager": `
 delegated:
   keyframe:
     repo: github.com/charlesnpx/keyframe
@@ -461,10 +502,50 @@ delegated:
       - executable: keyframe
         manager: pip
         package: keyframe
-`), 0o644); err != nil {
-		t.Fatal(err)
+`,
+		"whitespace-only python": `
+delegated:
+  keyframe:
+    repo: github.com/charlesnpx/keyframe
+    ref: main
+    tools:
+      - executable: keyframe
+        manager: uv
+        package: keyframe
+        python: "   "
+`,
+		"surrounding whitespace python": `
+delegated:
+  keyframe:
+    repo: github.com/charlesnpx/keyframe
+    ref: main
+    tools:
+      - executable: keyframe
+        manager: uv
+        package: keyframe
+        python: " 3.12 "
+`,
+		"python on pipx": `
+delegated:
+  keyframe:
+    repo: github.com/charlesnpx/keyframe
+    ref: main
+    tools:
+      - executable: keyframe
+        manager: pipx
+        package: keyframe
+        python: "3.12"
+`,
 	}
-	if _, err := LoadRegistry(path); err == nil {
-		t.Fatal("expected invalid delegated tool manager to fail validation")
+	for label, body := range cases {
+		t.Run(label, func(t *testing.T) {
+			path := filepath.Join(dir, label+".yaml")
+			if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LoadRegistry(path); err == nil {
+				t.Fatalf("expected delegated tool validation error for %s", label)
+			}
+		})
 	}
 }
