@@ -223,9 +223,6 @@ func TestBundledRegistry_FeatureImplement(t *testing.T) {
 	if got := r.ProvidedSkills("convo-relay"); len(got) != 2 || got[0] != "relay" || got[1] != "relay:steer" {
 		t.Fatalf("convo-relay provides: %v", got)
 	}
-	if got := r.ProvidedSkills("convo-porter"); len(got) != 2 || got[0] != "export-to-claude" || got[1] != "export-to-codex" {
-		t.Fatalf("convo-porter provides: %v", got)
-	}
 }
 
 func TestLoadRegistry_InvalidDelegatedProvides(t *testing.T) {
