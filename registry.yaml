@@ -94,13 +94,6 @@ delegated:
     fallback_ref: main
     visibility: public
     optional: true
-  # delegate requires agentbus on PATH; install agentbus first.
-  delegate:
-    repo: github.com/charlesnpx/delegate
-    channel: latest-release
-    fallback_ref: main
-    visibility: public
-    optional: true
   witness:
     repo: github.com/charlesnpx/witness
     channel: latest-release
@@ -111,7 +104,6 @@ experimental:
   - azure-static-site
   - feature-implement
   - agentbus
-  - delegate
 
 external_tools:
   markitdown:
