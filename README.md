@@ -316,12 +316,13 @@ stable installer command that supports this contract:
 ./install-skill.sh --uninstall --target all --json
 ```
 
-Repos whose primary installer is named differently, such as `convo-porter`, may
-keep that command as a wrapper, but it should expose the same flags. For example:
+Repos whose primary installer is named differently, such as `my-tool install`,
+may keep that command as a wrapper, but it should expose the same flags. For
+example:
 
 ```sh
 ./install.sh --plan --target all --json
-convo-porter install --plan --target all --json
+my-tool install --plan --target all --json
 ```
 
 Required flags:

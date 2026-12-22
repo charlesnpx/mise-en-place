@@ -65,20 +65,6 @@ delegated:
     provides:
       - relay
       - relay:steer
-  convo-porter:
-    repo: github.com/charlesnpx/convo-porter
-    channel: latest-release
-    fallback_ref: main
-    visibility: public
-    optional: false
-    provides:
-      - export-to-claude
-      - export-to-codex
-    tools:
-      - executable: convo-porter
-        manager: pipx
-        package: convo-porter
-        install_from: checkout
   feature-implement:
     repo: github.com/charlesnpx/feature-implement
     channel: latest-release
